@@ -11,6 +11,8 @@
 #include <BRep_Tool.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 
+#include <unordered_map>
+
 static std::string GetLabelNameNoRef (const TDF_Label& label)
 {
     Handle (TDataStd_Name) nameAttribute = new TDataStd_Name ();
@@ -36,10 +38,29 @@ static std::string GetLabelName (const TDF_Label& label, const Handle (XCAFDoc_S
     return GetLabelNameNoRef (label);
 }
 
+// cadgang: Search scans every label in the document, and it ran once for each part's name, again for its
+// colour and once per face, quadratic in the parts (4,333 solids in SGV3_hd). Each shape is looked up once and
+// the label kept; the key is the exact shape (TShape, location, orientation), so a hit is what Search would say.
+// One document per process (main.cpp), so the cache is never stale; single-threaded, so no lock.
+static bool SearchLabel (const TopoDS_Shape& shape, const Handle (XCAFDoc_ShapeTool)& shapeTool, TDF_Label& shapeLabel)
+{
+    static std::unordered_map<TopoDS_Shape, TDF_Label> cache;
+    auto it = cache.find (shape);
+    if (it == cache.end ()) {
+        TDF_Label found;
+        if (!shapeTool->Search (shape, found)) {
+            found.Nullify ();
+        }
+        it = cache.emplace (shape, found).first;
+    }
+    shapeLabel = it->second;
+    return !shapeLabel.IsNull ();
+}
+
 static std::string GetShapeName (const TopoDS_Shape& shape, const Handle (XCAFDoc_ShapeTool)& shapeTool)
 {
     TDF_Label shapeLabel;
-    if (!shapeTool->Search (shape, shapeLabel)) {
+    if (!SearchLabel (shape, shapeTool, shapeLabel)) {
         return std::string ();
     }
     return GetLabelName (shapeLabel, shapeTool);
@@ -82,7 +103,7 @@ static bool GetLabelColor (const TDF_Label& label, const Handle (XCAFDoc_ShapeTo
 static bool GetShapeColor (const TopoDS_Shape& shape, const Handle (XCAFDoc_ShapeTool)& shapeTool, const Handle (XCAFDoc_ColorTool)& colorTool, Color& color)
 {
     TDF_Label shapeLabel;
-    if (!shapeTool->Search (shape, shapeLabel)) {
+    if (!SearchLabel (shape, shapeTool, shapeLabel)) {
         return false;
     }
     return GetLabelColor (shapeLabel, shapeTool, colorTool, color);
