@@ -1615,7 +1615,8 @@ function fit() {
   const ref = scaleRef.box(); if (ref) b.union(ref);   // and the thing beside it for scale
   b.getCenter(orbit.target);
   const r = b.getSize(new THREE.Vector3()).length() / 2;
-  orbit.dist = r / Math.sin(THREE.MathUtils.degToRad(persp.fov / 2)) * 1.1;
+  const half = THREE.MathUtils.degToRad(persp.fov / 2);   // up and down; a window taller than wide (a phone upright) sees less across than that
+  orbit.dist = r / Math.sin(Math.min(half, Math.atan(Math.tan(half) * persp.aspect))) * 1.1;
 }
 
 const VIEWS = { 1: [0, 0], 2: [Math.PI, 0], 3: [0, Math.PI / 2 - 1e-4], 4: [0, -Math.PI / 2 + 1e-4], 5: [Math.PI / 2, 0], 6: [-Math.PI / 2, 0], 7: [-0.6, 0.5] };

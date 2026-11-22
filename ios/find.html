@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>CADgang</title>
 <style>
   @font-face { font-family: "Space Mono"; src: url(SpaceMono-Regular.ttf); }
   * { box-sizing: border-box; border-radius: 0; font: 400 14px/20px "Space Mono", monospace; color: #000000; -webkit-appearance: none; }
-  body { margin: 0; padding: 24px 16px; min-height: 100vh; background: #ffffff; display: flex; flex-direction: column; gap: 24px; }
+  body { margin: 0; padding: calc(24px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); min-height: 100vh; background: #ffffff; display: flex; flex-direction: column; gap: 24px; }
   p { margin: 0; max-width: 44ch; }
   #macs, form { display: flex; flex-direction: column; gap: 8px; max-width: 44ch; }
   button, input { border: 1px solid #000000; background: #ffffff; padding: 12px; text-align: left; width: 100%; }

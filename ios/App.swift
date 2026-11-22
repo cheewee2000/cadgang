@@ -39,20 +39,20 @@ final class Viewer: UIViewController, WKNavigationDelegate, NetServiceBrowserDel
         super.viewDidLoad()
         view.backgroundColor = .white
         let config = WKWebViewConfiguration()
-        // The page's footer gets a way back to the list of Macs.
-        config.userContentController.addUserScript(WKUserScript(source: """
-            if (location.pathname === '/view') { const b = Object.assign(document.createElement('button'), { className: 'ghost', textContent: 'Mac', title: 'Show another Mac' });
-              b.onclick = () => { location.href = 'cadgang://macs'; }; document.querySelector('footer .foot-tools')?.append(b); }
-            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        // The page becomes a markup tool, laid out for this screen (markup.js, markup.css).
+        let res = { (name: String, ext: String) in (try? String(contentsOf: Bundle.main.url(forResource: name, withExtension: ext)!, encoding: .utf8)) ?? "" }
+        let css = String(decoding: try! JSONSerialization.data(withJSONObject: res("markup", "css"), options: .fragmentsAllowed), as: UTF8.self)
+        config.userContentController.addUserScript(WKUserScript(source: "{ const CSS = \(css);\n\(res("markup", "js")) }", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.scrollView.bounces = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(web)
-        let safe = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([web.topAnchor.constraint(equalTo: safe.topAnchor), web.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
-                                     web.leadingAnchor.constraint(equalTo: safe.leadingAnchor), web.trailingAnchor.constraint(equalTo: safe.trailingAnchor)])
+        // Edge to edge: the pages keep clear of the clock, the camera and the home bar themselves (env(safe-area-inset-*)),
+        // so the model can run under them and a folded iPhone Duo's clock column holds the tools.
+        NSLayoutConstraint.activate([web.topAnchor.constraint(equalTo: view.topAnchor), web.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                                     web.leadingAnchor.constraint(equalTo: view.leadingAnchor), web.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
         for (b, type) in zip(browsers, Self.TYPES) { b.delegate = self; b.searchForServices(ofType: type, inDomain: "") }
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in   // CADgang opened on a Mac already found
             guard let self, self.finding else { return }

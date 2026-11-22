@@ -1,0 +1,40 @@
+/* The iOS app's own layout, put into the Mac's page by ios/markup.js (the Mac app is not changed).
+   The web view fills the screen, so the page keeps clear of the system's edges itself.
+   html.markup (the default): a markup tool. The model has the screen and the markup tools are a bar down the
+   right edge; on a folded iPhone Duo that bar is the column the clock already takes. MORE brings every tool back. */
+html.ios body { box-sizing: border-box; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+
+/* The bar's width. Upright, a right inset is the Duo's clock column, free below the clock: the bar is that column.
+   On its side, a right inset is the camera or the home bar: the bar sits beside it. */
+html.markup { --bar-inset: env(safe-area-inset-right); --bar: calc(var(--bar-inset) + 84px); }
+@media (orientation: portrait) { html.markup { --bar-inset: 0px; --bar: max(env(safe-area-inset-right), 84px); } }
+
+html.markup body { padding-right: var(--bar); padding-bottom: 0; }   /* the model runs to the bottom edge */
+html.markup header, html.markup footer > :not(#status), html.markup #cellsPane,
+html.markup .hud-tl, html.markup .hud-bl, html.markup .hud-br > .sect, html.markup .scaleref { display: none !important; }
+html.markup .tabs { padding: 4px var(--sp-2); scrollbar-width: none; }
+html.markup .tabs::-webkit-scrollbar { display: none; }
+
+html.markup .markup-tools {
+  position: fixed; left: auto; right: 0; top: 0; bottom: 0; width: var(--bar); box-sizing: border-box;
+  padding: 0 calc(var(--bar-inset) + 6px) calc(env(safe-area-inset-bottom) + 8px) 6px;
+  flex-direction: column; flex-wrap: nowrap; justify-content: flex-end; align-items: stretch; gap: 4px;   /* from the bottom up: under the clock, near the thumb */
+  border-left: var(--bw-hair) solid var(--rule); background: var(--paper); pointer-events: none;
+}
+html.markup .markup-tools > * { pointer-events: auto; }
+html.markup .markup-tools button { height: 40px; padding: 0 2px; font-size: 11px; text-align: center; }
+html.markup .markup-tools .markup-sep { width: auto; height: var(--bw-hair); margin: 2px 0; }
+html.markup .pen-split > [data-tool] { flex: 1 1 auto; min-width: 0; }
+html.markup .pen-split > #penMenuBtn { flex: 0 0 18px; padding: 0; }
+html.markup .pen-menu { right: calc(100% + 8px); top: 0; }   /* opens over the model, not off the screen */
+html.markup .pen-menu button { width: 40px; }
+html.markup .ios-tools { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
+@media (max-height: 430px) { html.markup .markup-tools { gap: 2px; } html.markup .markup-tools button { height: 28px; } html.markup .ios-tools { gap: 2px; margin-top: 4px; } }
+
+html.markup .hud-br { right: var(--sp-2); bottom: calc(env(safe-area-inset-bottom) + var(--sp-2)); }
+/* What the page says (loading, an error) stays, as a line over the model's lower left. */
+html.markup footer { position: fixed; left: calc(env(safe-area-inset-left) + var(--sp-2)); bottom: calc(env(safe-area-inset-bottom) + var(--sp-2)); right: calc(var(--bar) + 100px);
+  border: 0; background: none; padding: 0; overflow: hidden; pointer-events: none; z-index: 3; }
+
+html.ios:not(.markup) .ios-tools { display: contents; }
+html.ios .drop-hint { display: none; }   /* what a mouse does: nothing a finger needs */

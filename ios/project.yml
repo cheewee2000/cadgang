@@ -19,6 +19,10 @@ targets:
       - path: App.swift
       - path: find.html
         buildPhase: resources
+      - path: markup.css
+        buildPhase: resources
+      - path: markup.js
+        buildPhase: resources
       - path: Assets.xcassets
       - path: ../web/fonts/SpaceMono-Regular.ttf
         buildPhase: resources
