@@ -144,6 +144,7 @@ function styleMesh(m) {
     const fin = src.finish || m.userData.finish || nameFinish(m.userData.name)?.key;
     if (fin && FINISHES[fin] && 'roughness' in mat && (SOLID_LOOKS.has(ui.look) || ui.look === 'materials')) { mat.roughness = FINISHES[fin].rough; if (FINISHES[fin].grain) mat.userData.grain = FINISHES[fin].grain; }
     if (m.userData.opacity < 1 && SOLID_LOOKS.has(ui.look)) Object.assign(mat, { transparent: true, opacity: m.userData.opacity, depthWrite: false });
+    if (src.clear && SOLID_LOOKS.has(ui.look)) Object.assign(mat, { transparent: true, opacity: Math.min(mat.opacity, 0.3), depthWrite: false });   // a part the file says is clear (glTF transmission) is seen through on the solid looks too
     if (m.userData.ghost) Object.assign(mat, { transparent: true, opacity: Math.min(mat.opacity, 0.15), depthWrite: false, transmission: 0 });
     if (m.userData.map && !ui.color && 'map' in mat && (SOLID_LOOKS.has(ui.look) || ui.look === 'materials')) { mat.map = m.userData.map; mat.color?.set(0xffffff); }
     if (m.geometry.getAttribute('color') && !ui.color && 'vertexColors' in mat && (SOLID_LOOKS.has(ui.look) || ui.look === 'materials')) { mat.vertexColors = true; mat.color?.set(0xffffff); if ('metalness' in mat) mat.metalness = 0; }   // a mesh with a colour at each vertex (a PLY scan, an FEA stress map) shows it

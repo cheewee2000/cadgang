@@ -145,7 +145,7 @@ export function materialFor(THREE, m, src = m.userData) {
   const g = src !== m.userData ? src : null;
   if (src.pbr && src.color && !pickedMaterial(m, g) && !pickedMaterial(m))
     return Object.assign(new THREE.MeshPhysicalMaterial({ ...src.pbr, color: new THREE.Color().setRGB(...src.color, THREE.SRGBColorSpace) }),
-      src.clear ? { ...src.clear, thickness: 0, transparent: true, opacity: 0.75 } : {});   // a clear part (glTF transmission): thin-walled here, as the clear materials below
+      src.clear ? { ...src.clear, thickness: 0, transparent: true, opacity: 0.3, depthWrite: false } : {});   // a clear part (glTF transmission): what is inside it shows. Mostly blended: three's transmission alone blurs what is behind by the roughness (a frosted shell). RENDER reads the transmission and IOR
   const d = MATERIALS[materialOf(m, g)];
   const mat = new THREE.MeshPhysicalMaterial({ color: d.color, metalness: d.metal, roughness: d.rough });
   if (d.grain) mat.userData.grain = d.grain;
