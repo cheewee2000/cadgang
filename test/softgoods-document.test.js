@@ -64,3 +64,30 @@ test('a softgoods.json that no longer validates is ignored rather than stopping 
   assert.match(errors.join(' '), /ignoring .*softgoods.json/);
   fs.rmSync(dir, { recursive: true });
 });
+
+test('softgoods review exposes strain and honest pressure diagnostics', () => {
+  const worker = fs.readFileSync(new URL('../web/softgoods-worker.js', import.meta.url), 'utf8');
+  const page = fs.readFileSync(new URL('../web/softgoods.html', import.meta.url), 'utf8');
+  const ui = fs.readFileSync(new URL('../web/softgoods.js', import.meta.url), 'utf8');
+  assert.match(worker, /diagnostics: \{ strain:/); assert.match(worker, /No collision body is present/);
+  assert.match(page, /id="map"/); assert.match(ui, /strainColor/); assert.match(ui, /PRESSURE UNAVAILABLE/);
+});
+
+test('softgoods review links authoritative 2D selection to 3D highlighting', () => {
+  const page = fs.readFileSync(new URL('../web/softgoods.html', import.meta.url), 'utf8');
+  const ui = fs.readFileSync(new URL('../web/softgoods.js', import.meta.url), 'utf8');
+  assert.match(page, /id="patternCanvas"/); assert.match(ui, /selectedPattern/);
+  assert.match(ui, /authoritative STITCH/); assert.match(ui, /pc\.id===selectedPattern/);
+});
+
+test('browser XPBD preview separates cloth layers by material thickness', () => {
+  const worker = fs.readFileSync(new URL('../web/softgoods-worker.js', import.meta.url), 'utf8');
+  assert.match(worker, /function collideSelf/); assert.match(worker, /mat\.thickness/);
+  assert.match(worker, /excluded\.add/); assert.match(worker, /avatar\+self/);
+});
+
+test('browser XPBD consumes measured tensile, shear, density and damping properties', () => {
+  const worker = fs.readFileSync(new URL('../web/softgoods-worker.js', import.meta.url), 'utf8');
+  assert.match(worker, /mat\.tensile\?\.warp/); assert.match(worker, /mat\.shearRigidity/);
+  assert.match(worker, /mat\.arealDensity\?\?mat\.weight/); assert.match(worker, /\.damping/);
+});
