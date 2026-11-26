@@ -144,7 +144,8 @@ export function materialFor(THREE, m, src = m.userData) {
   // a file with real materials (glTF: colour + roughness/metalness, per group on a multi-finish body) beats the name guess; a pick beats both
   const g = src !== m.userData ? src : null;
   if (src.pbr && src.color && !pickedMaterial(m, g) && !pickedMaterial(m))
-    return new THREE.MeshPhysicalMaterial({ ...src.pbr, color: new THREE.Color().setRGB(...src.color, THREE.SRGBColorSpace) });
+    return Object.assign(new THREE.MeshPhysicalMaterial({ ...src.pbr, color: new THREE.Color().setRGB(...src.color, THREE.SRGBColorSpace) }),
+      src.clear ? { ...src.clear, thickness: 0, transparent: true, opacity: 0.75 } : {});   // a clear part (glTF transmission): thin-walled here, as the clear materials below
   const d = MATERIALS[materialOf(m, g)];
   const mat = new THREE.MeshPhysicalMaterial({ color: d.color, metalness: d.metal, roughness: d.rough });
   if (d.grain) mat.userData.grain = d.grain;

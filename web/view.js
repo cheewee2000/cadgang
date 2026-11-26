@@ -15,6 +15,7 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
@@ -267,7 +268,7 @@ function rightSideOut(geo) {
   if (nr && agree < 0) for (let i = 0; i < nr.count; i++) nr.setXYZ(i, -nr.getX(i), -nr.getY(i), -nr.getZ(i));
 }
 
-function addMesh(geo, { edgeLines, faces, flat = false, name = '', file = '', path = [], color = null, pbr = null, groups = null, material = '', opacity = 1, map = null, glow = 0 } = {}) {
+function addMesh(geo, { edgeLines, faces, flat = false, name = '', file = '', path = [], color = null, pbr = null, groups = null, material = '', opacity = 1, map = null, clear = null, glow = 0 } = {}) {
   rightSideOut(geo);
   if (!geo.getAttribute('normal')) geo.computeVertexNormals();
   const m = new THREE.Mesh(geo);
@@ -282,6 +283,7 @@ function addMesh(geo, { edgeLines, faces, flat = false, name = '', file = '', pa
   m.userData.material = material;   // the file's own material name ("Steel - Satin"), shown after the body's name
   m.userData.opacity = opacity;     // the file's transparency (a STEP's SURFACE_STYLE_TRANSPARENT)
   m.userData.map = map;             // the file's image texture, drawn on every solid look
+  m.userData.clear = clear;         // the file's transmission and IOR (a clear part): MATERIALS and RENDER show it
   m.userData.glow = glow;           // and how much it lights itself (RENDER)
   m.userData.tint = tints[file]?.[m.userData.name] ?? null;   // the user's colour for it, kept from last time
   for (const [i, g] of (groups ?? []).entries()) { g.tint = tints[file]?.[`${m.userData.name}#${i}`] ?? null; g.finish = finishes[file]?.[`${m.userData.name}#${i}`] ?? null; }   // and for each of its finishes
@@ -2466,16 +2468,20 @@ $('#sectFlip').addEventListener('click', () => { section.flip *= -1; updateSecti
 
 // ------------------------------------------------------------------ loaders
 
+// A Draco-compressed glTF (what glTF-Transform and most web exporters write) needs its decoder, or it does not open at all.
+// ponytail: Draco only. A meshopt file still fails with three's own message: vendor meshopt_decoder.module.js and setMeshoptDecoder when one turns up.
+const draco = new DRACOLoader().setDecoderPath(new URL('./vendor/jsm/libs/draco/gltf/', import.meta.url).href);
+const gltfLoader = () => new GLTFLoader().setDRACOLoader(draco);
 const loaders = {
   stl: () => new STLLoader(), obj: () => new OBJLoader(), ply: () => new PLYLoader(),
-  gltf: () => new GLTFLoader(), glb: () => new GLTFLoader(), '3mf': () => new ThreeMFLoader(), fbx: () => new FBXLoader(),
+  gltf: gltfLoader, glb: gltfLoader, '3mf': () => new ThreeMFLoader(), fbx: () => new FBXLoader(),
 };
 
 function collectGeometries(obj, assoc = null, out = []) {
   obj.updateMatrixWorld(true);
   // keep the file's part name and its material's colour, roughness and metalness (glTF carries them)
   const look = (mat) => ({ name: mat?.name || '', color: mat?.color ? mat.color.getRGB(new THREE.Color(), THREE.SRGBColorSpace).toArray() : null,
-    pbr: mat?.isMeshStandardMaterial ? { roughness: mat.roughness, metalness: mat.metalness } : null, map: mat?.map ?? null, glow: mat?.emissive ? Math.max(...mat.emissive.toArray()) * (mat.emissiveIntensity ?? 1) : 0 });   // map: a glTF's image texture (a screen's picture); glow: it lights itself (an emissive texture too)
+    pbr: mat?.isMeshStandardMaterial ? { roughness: mat.roughness, metalness: mat.metalness } : null, map: mat?.map ?? null, clear: mat?.transmission > 0 ? { transmission: mat.transmission, ior: mat.ior } : null, glow: mat?.emissive ? Math.max(...mat.emissive.toArray()) * (mat.emissiveIntensity ?? 1) : 0 });   // map: a glTF's image texture (a screen's picture); clear: it lets light through (KHR_materials_transmission: a clear shell); glow: it lights itself (an emissive texture too)
   const geoOf = (o) => o.geometry.clone().applyMatrix4(o.matrixWorld);
   // the named nodes above a body, outermost first: the tree's folders (as a STEP's assembly path)
   const pathOf = (o) => { const p = []; for (let a = o.parent; a && a !== obj; a = a.parent) if (a.name && a.name !== p[0]) p.unshift(a.name); return p; };
