@@ -6,6 +6,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { GraphError } from './errors.js';
+import { resolveMaterial } from './softgoods-fabrics.js';
+import { sampleSegment } from './softgoods-export.js';
+import { insideLoop, segmentDistance } from './softgoods-mesh.js';
+import { seamSide } from './softgoods-seams.js';
+import { validatePhysics, validateTack } from './softgoods-physics.js';
+import { validateTrims, elasticEntry } from './softgoods-trims.js';
+import { validateBodies } from './softgoods-bodies.js';
 
 const ID = /^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/;
 const TYPES = new Set(['line', 'arc', 'bezier']);
@@ -25,12 +32,27 @@ function vec3(v, what) {
   if (!Array.isArray(v) || v.length !== 3 || !v.every(finite)) throw new GraphError(`${what} must be three finite numbers`);
   return v.map(Number);
 }
-const defaults = () => ({ version: 1, revision: 0, materials: {}, patterns: [], seams: [], attachments: [], arrangement: [], constraints: [], annotations: [], grades: [], simulation: { status: 'not_run' } });
+
+/** A pattern's contours as sampled closed polygons, largest first: the first is the outer edge of the material, the rest are holes in it. */
+export function patternLoops(pattern, steps = 48) {
+  const area = (q) => Math.abs(q.reduce((n, a, i) => { const b = q[(i + 1) % q.length]; return n + a[0] * b[1] - b[0] * a[1]; }, 0));
+  return (pattern.contours || []).map((loop) => loop.flatMap((id) => { const s = pattern.segments.find((q) => q.id === id); return sampleSegment(pattern, s, s.type === 'line' ? 1 : steps).slice(0, -1); })).sort((a, b) => area(b) - area(a));
+}
+/** Is a point in the material: inside the outer edge and outside every hole, or within tolerance (mm) of an edge. */
+export function inMaterial(loops, p, tolerance = 0.5) {
+  if (tolerance > 0 && loops.some((l) => l.some((a, i) => segmentDistance(p, a, l[(i + 1) % l.length]) <= tolerance))) return true;
+  return loops.length > 0 && insideLoop(loops[0], p) && !loops.slice(1).some((l) => insideLoop(l, p));
+}
+/** An internal line is a point pair [a, b] or a segment-shaped {id, type, a, b, ...}; either way, read it as a segment. */
+export const internalSegment = (l) => (Array.isArray(l) ? { type: 'line', a: l[0], b: l[1] } : l);
+const defaults = () => ({ version: 1, revision: 0, materials: {}, patterns: [], seams: [], attachments: [], arrangement: [], constraints: [], annotations: [], grades: [], trims: [], simulation: { status: 'not_run' } });
 
 export function validateSoftgoodsDocument(value) {
   const d = { ...defaults(), ...clone(value || {}) };
   if (d.version !== 1) throw new GraphError(`Softgoods document version ${d.version} is not supported`);
   if (!Array.isArray(d.patterns) || !Array.isArray(d.seams) || !Array.isArray(d.attachments) || !Array.isArray(d.arrangement) || !Array.isArray(d.constraints) || !Array.isArray(d.annotations) || !Array.isArray(d.grades)) throw new GraphError('patterns, seams, attachments, arrangement, constraints, annotations and grades must be arrays');
+  // A material may stand on a fabric-library preset ({ preset: 'nylon-500d', ...overrides }); the preset has to exist.
+  for (const [id, m] of Object.entries(d.materials || {})) resolveMaterial(m, id);
   const patterns = new Map();
   for (const raw of d.patterns) {
     const id = identifier(raw.id, 'pattern');
@@ -57,7 +79,17 @@ export function validateSoftgoodsDocument(value) {
     }
     const allowances = raw.allowances || {};
     for (const [sid, mm] of Object.entries(allowances)) if (!segments.has(sid) || !finite(mm) || Number(mm) < 0) throw new GraphError(`Pattern '${id}' has an invalid allowance on '${sid}'`);
-    if (raw.placement != null && !['front', 'back', 'left', 'right'].includes(raw.placement.region)) throw new GraphError(`Pattern '${id}' placement region '${raw.placement.region}' must be front, back, left or right`);
+    // Internal lines (stitch lines, pocket placements, folds drawn on the piece) use the pattern's own points and stay on the material.
+    if (raw.internalLines != null && !Array.isArray(raw.internalLines)) throw new GraphError(`Pattern '${id}' internalLines must be an array`);
+    const loops = raw.internalLines?.length ? patternLoops(raw) : [], lineIds = new Set();
+    for (const item of raw.internalLines || []) {
+      const l = internalSegment(item), what = `Pattern '${id}' internal line '${l?.id ?? [l?.a, l?.b].join('-')}'`;
+      if (!l || !TYPES.has(l.type) || (Array.isArray(item) && item.length !== 2)) throw new GraphError(`${what} must be a point pair or a line, arc or bezier`);
+      if (l.id != null) { identifier(l.id, what); if (lineIds.has(l.id)) throw new GraphError(`Pattern '${id}' has two internal lines named '${l.id}'`); lineIds.add(l.id); }
+      for (const key of ['a', 'b', ...(l.type === 'arc' ? ['c'] : l.type === 'bezier' ? ['c1', 'c2'] : [])]) if (!points.has(l[key])) throw new GraphError(`${what} refers to missing point '${l[key]}'`);
+      const ends = sampleSegment(raw, l, 24), along = l.type === 'line' ? Array.from({ length: 9 }, (_, i) => [ends[0][0] + (ends[1][0] - ends[0][0]) * i / 8, ends[0][1] + (ends[1][1] - ends[0][1]) * i / 8]) : ends;
+      if (along.some((q) => !inMaterial(loops, q))) throw new GraphError(`${what} leaves the outline`);
+    }
     patterns.set(id, { ...raw, points, segments });
   }
   const seamIds = new Set();
@@ -65,8 +97,12 @@ export function validateSoftgoodsDocument(value) {
     const id = identifier(s.id, 'seam');
     if (seamIds.has(id)) throw new GraphError(`Two seams are named '${id}'`); seamIds.add(id);
     for (const side of ['a', 'b']) {
-      const ref = s[side], p = patterns.get(ref?.pattern);
-      if (!p || !p.segments.has(ref.segment)) throw new GraphError(`Seam '${id}' ${side} refers to missing segment '${ref?.pattern}.${ref?.segment}'`);
+      // A side is one segment, part of one (from, to as fractions of its length), or several that follow one another along the outline.
+      const ref = s[side], p = patterns.get(ref?.pattern), span = seamSide(ref), gone = span.segments.find((sid) => !p?.segments.has(sid));
+      if (!p || !span.segments.length || gone != null) throw new GraphError(`Seam '${id}' ${side} refers to missing segment '${ref?.pattern}.${gone ?? ref?.segment}'`);
+      if (ref.segment != null && ref.segments != null) throw new GraphError(`Seam '${id}' ${side} names segment or segments, not both`);
+      for (let i = 1; i < span.segments.length; i++) if (p.segments.get(span.segments[i - 1]).b !== p.segments.get(span.segments[i]).a) throw new GraphError(`Seam '${id}' ${side} segments '${span.segments[i - 1]}' and '${span.segments[i]}' do not follow one another along the outline`);
+      if (!(span.from >= 0 && span.from < 1 && span.to > 0 && span.to <= 1) || (span.segments.length === 1 && span.from >= span.to)) throw new GraphError(`Seam '${id}' ${side} from and to must be fractions 0..1 of its first and last segment, from before to`);
     }
     if (s.ease != null && (!finite(s.ease) || Number(s.ease) < 0)) throw new GraphError(`Seam '${id}' ease must be non-negative`);
   }
@@ -75,7 +111,7 @@ export function validateSoftgoodsDocument(value) {
     const id = identifier(a.id, 'attachment'); if (attachmentIds.has(id)) throw new GraphError(`Two attachments are named '${id}'`); attachmentIds.add(id);
     if (!patterns.has(a.pattern)) throw new GraphError(`Attachment '${id}' refers to missing pattern '${a.pattern}'`);
     if (!Array.isArray(a.at) || a.at.length !== 2 || !a.at.every(finite)) throw new GraphError(`Attachment '${id}' at must be two finite pattern coordinates`);
-    vec3(a.to, `Attachment '${id}' target`);
+    if (!validateTack(a, patterns)) vec3(a.to, `Attachment '${id}' target`);
   }
   const arranged = new Set();
   for (const a of d.arrangement) {
@@ -123,6 +159,12 @@ export function validateSoftgoodsDocument(value) {
       if (moved.has(`${rule.pattern}.${rule.point}`)) throw new GraphError(`Grade '${g.size}' moves '${rule.pattern}.${rule.point}' twice`); moved.add(`${rule.pattern}.${rule.point}`);
     }
   }
+  validatePhysics(d, patterns);
+  // Trims and hardware are placed on the patterns above; softgoods-trims.js owns their schema and derives their geometry.
+  if (!Array.isArray(d.trims)) throw new GraphError('trims must be an array');
+  validateTrims(d);
+  // Bodies (CAD solids the cloth drapes on), where each placed piece goes (an avatar region or a body), and the floor.
+  validateBodies(d);
   return d;
 }
 
@@ -166,6 +208,35 @@ export class SoftgoodsDocument {
     id = identifier(id || uid('seam'), 'seam');
     const seam = { id, a: clone(a), b: clone(b), flip: !!flip, ease: Number(ease), kind, correspondence: [] };
     const next = clone(this.data); next.seams.push(seam); validateSoftgoodsDocument(next); this.data = next; this.touch(); return clone(seam);
+  }
+  // Trims go through the same door as everything else: the whole document is validated with the change before it is kept.
+  _commit(next, result) { this.data = validateSoftgoodsDocument(next); this.touch(); return clone(result); }
+  addTrim(trim) {
+    let t = { ...clone(trim || {}), id: identifier(trim?.id || uid(String(trim?.kind || 'trim').replace(/[^a-zA-Z0-9_-]/g, '_')), 'trim') }; const next = clone(this.data), e = elasticEntry(t);
+    if (next.trims.some((x) => x.id === t.id)) throw new GraphError(`Trim '${t.id}' already exists`);
+    // An elastic on one whole edge or between two points is the cloth preview's to gather: its ratio is kept once, in elastics[], and the trim points at it.
+    if (e) {
+      if ((next.elastics ||= []).some((x) => x.id === e.id)) throw new GraphError(`Elastic '${e.id}' already exists: point the trim at it with elastic: '${e.id}'`);
+      const { along, path, spec: { ratio, ...spec }, ...rest } = t; next.elastics.push(e); t = { ...rest, spec, elastic: e.id };
+    }
+    next.trims.push(t); return this._commit(next, t);
+  }
+  /** Fields given replace the trim's own; spec is merged key by key; null removes a field or a spec key. */
+  updateTrim(id, patch = {}) {
+    const next = clone(this.data), t = next.trims.find((x) => x.id === id); if (!t) throw new GraphError(`No trim '${id}'`);
+    if (patch.id != null && patch.id !== id) throw new GraphError('A trim keeps its id: remove it and add another to rename it');
+    const strip = (o) => { for (const k of Object.keys(o)) if (o[k] === null) delete o[k]; return o; };
+    // The ratio of an elastic the trim points at lives on that elastic: a new one is written there.
+    if (t.elastic != null && patch.spec?.ratio != null) { const e = (next.elastics || []).find((x) => x.id === t.elastic) || next.seams.find((x) => x.id === t.elastic)?.elastic; if (e) e.ratio = patch.spec.ratio; patch = { ...patch, spec: { ...patch.spec, ratio: null } }; }
+    Object.assign(t, clone(patch), patch.spec === undefined ? {} : { spec: patch.spec === null ? null : strip({ ...(t.spec || {}), ...clone(patch.spec) }) }); strip(t);
+    return this._commit(next, t);
+  }
+  removeTrim(id) {
+    const next = clone(this.data), i = next.trims.findIndex((x) => x.id === id); if (i < 0) throw new GraphError(`No trim '${id}'`);
+    const [gone] = next.trims.splice(i, 1);
+    // The elastic an elastic trim brought with it (same id) goes with it; one the design already had stays.
+    if (gone.elastic != null && gone.elastic === gone.id && next.elastics) next.elastics = next.elastics.filter((e) => e.id !== gone.id);
+    return this._commit(next, gone);
   }
   updateArrangement(patternId, { position, rotation, layer } = {}) {
     const a = this.data.arrangement.find((x) => x.pattern === patternId); if (!a) throw new GraphError(`Pattern '${patternId}' has no arrangement`);
