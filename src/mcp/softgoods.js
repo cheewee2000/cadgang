@@ -26,7 +26,7 @@ const material = z.object({
   name: z.string().optional(), arealDensity: z.number().positive().optional(), weight: z.number().positive().optional(), thickness: z.number().positive().optional(),
   rigidity: z.union([z.number().positive(), z.object({ warp: z.number().positive(), weft: z.number().positive() })]).optional(),
   tensile: z.object({ warp: z.number().positive().optional(), weft: z.number().positive().optional() }).optional(), shearRigidity: z.number().positive().optional(),
-  damping: z.number().min(0).max(1).optional(), friction: z.number().min(0).max(1).optional(), notes: z.string().optional(),
+  damping: z.number().min(0).max(1).optional(), friction: z.number().min(0).max(1).optional(), notes: z.string().optional(), texture: z.object({ image: z.string().describe('data:image/... or an http(s) URL of the cloth'), width: z.number().positive().describe('one tile, mm across'), height: z.number().positive().describe('one tile, mm along the grain') }).optional().describe('tiled along the grain over every piece of this material in the 3D view, multiplied over its colour'),
   weightGsm: z.number().positive().optional(), thicknessMm: z.number().positive().optional(),
   preset: z.string().optional(), source: z.string().optional(), rollWidth: z.number().positive().optional(), pricePerMeter: z.number().positive().optional(), pricePerSqm: z.number().positive().optional(),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), strainLimit: z.number().positive().optional(),

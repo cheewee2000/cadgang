@@ -165,3 +165,13 @@ test('artwork: placed in the middle of the piece at its image proportion, moved 
   assert.throws(() => ok({ ...d, patterns: d.patterns.map((p) => (p.id === 'front' ? { ...p, artworks: [{ ...a, image: 'javascript:1' }] } : p)) }), /data:image/);
   assert.equal(removeArtwork(d, 'front', a.id).patterns.find((p) => p.id === 'front').artworks, undefined);
 });
+
+test('fabric texture: set with a tile size at the image proportion, resized, validated, cleared, and kept out of the tech pack as data', async () => {
+  const { setTexture } = await import('../web/softgoods-draft.js'), { techPack } = await import('../src/core/softgoods-export.js');
+  const png = 'data:image/png;base64,iVBORw0KGgo=';
+  let d = ok(setTexture(two(), 'denim', png, { width: 50, aspect: 2 })); assert.deepEqual(d.materials.denim.texture, { image: png, width: 50, height: 25 });
+  d = ok(setTexture(d, 'denim', undefined, { width: 80 })); assert.deepEqual([d.materials.denim.texture.width, d.materials.denim.texture.height], [80, 40]);
+  assert.equal(techPack(d).materials.denim.texture.image, 'data:image/png embedded');
+  assert.throws(() => ok({ ...d, materials: { denim: { texture: { image: 'file:///x', width: 1, height: 1 } } } }), /texture/);
+  assert.equal(setTexture(d, 'denim', null).materials.denim.texture, undefined);
+});
