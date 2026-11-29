@@ -198,9 +198,16 @@ export function setMate(d, id, place) {
 /** The seam constructions of src/core/softgoods-trims.js SEAM_KINDS. */
 export const SEAM_KINDS = ['plain', 'overlock', 'gather', 'elastic', 'flat-felled', 'french', 'lapped', 'bound', 'topstitched', 'double-topstitched'];
 /** A seam's kind, and flip: whether its second side runs the other way (a seam sewn twisted is flipped). */
-export function setSeam(d, id, { kind, flip } = {}) {
+/** ISO 4915 stitch types the seam editor offers (src/core/softgoods-bom.js STITCH_THREAD has their thread use). */
+export const STITCH_TYPES = ['301', '401', '406', '504', '514', '516', '602', '605'];
+/** A seam's kind, flip (whether its second side runs the other way: a seam sewn twisted is flipped), and stitch spec:
+ *  stitch (ISO type), spi (stitches per inch), thread (what it is sewn with). An empty value clears that one. */
+export function setSeam(d, id, { kind, flip, stitch, spi, thread } = {}) {
   d = clone(d); const s = d.seams.find((v) => v.id === id); if (!s) throw new Error(`No seam '${id}'`);
-  if (kind != null) s.kind = String(kind); if (flip != null) s.flip = !!flip; return d;
+  if (kind != null) s.kind = String(kind); if (flip != null) s.flip = !!flip;
+  const spec = { ...s.stitch }, set = (k, v) => { if (v == null) return; if (v === '') delete spec[k]; else spec[k] = v; };
+  set('type', stitch == null ? null : String(stitch)); set('spi', spi == null || spi === '' ? spi : Number(spi)); set('thread', thread == null ? null : String(thread));
+  if (Object.keys(spec).length) s.stitch = spec; else delete s.stitch; return d;
 }
 export const removeTrim = (d, id) => { const t = (d.trims || []).find((v) => v.id === id); d = { ...clone(d), trims: (d.trims || []).filter((v) => v.id !== id) }; if (t?.elastic === id && d.elastics) d.elastics = d.elastics.filter((e) => e.id !== id); return d; };
 // A material's fields as the fabric panel edits them: [key, label]. tensile.warp and tensile.weft are the nested tensile.

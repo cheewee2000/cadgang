@@ -157,7 +157,7 @@ export function registerSoftgoodsTools(server, { call, ok, fail }) {
     inputSchema: {
       materials: z.record(material).optional(),
       patterns: z.array(pattern),
-      seams: z.array(z.object({ id: z.string(), a: ref, b: ref, flip: z.boolean().optional(), ease: z.number().nonnegative().optional(), kind: z.string().optional(), correspondence: z.array(z.any()).optional(), elastic: z.object(elastic).optional() })),
+      seams: z.array(z.object({ id: z.string(), a: ref, b: ref, flip: z.boolean().optional(), ease: z.number().nonnegative().optional(), kind: z.string().optional(), stitch: z.object({ type: z.string().optional().describe('ISO 4915 stitch type, e.g. 301 lockstitch, 401 chainstitch, 504 three-thread overlock, 516 safety stitch; sets the BOM thread use'), spi: z.number().positive().optional().describe('stitches per inch'), thread: z.string().optional().describe('e.g. Tex 40 black') }).optional(), correspondence: z.array(z.any()).optional(), elastic: z.object(elastic).optional() })),
       attachments: z.array(z.object({ id: z.string(), pattern: z.string(), at: z.array(z.number()).length(2), to: z.union([z.array(z.number()).length(3), z.object({ pattern: z.string(), at: z.array(z.number()).length(2) })]), kind: z.string().optional(), exact: z.boolean().optional(), strength: z.number().positive().optional() })).optional(),
       elastics: z.array(z.object({ id: z.string(), pattern: z.string(), segment: z.string().optional(), line: z.union([z.string(), z.array(z.string()).length(2)]).optional(), ...elastic })).optional(),
       stuffing: z.array(z.object({ id: z.string(), patterns: z.array(z.string()).min(1), pressure: z.number().nonnegative().optional(), volume: z.number().positive().optional() })).optional(),
