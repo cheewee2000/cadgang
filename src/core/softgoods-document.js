@@ -96,6 +96,7 @@ export function validateSoftgoodsDocument(value) {
   for (const s of d.seams) {
     const id = identifier(s.id, 'seam');
     if (seamIds.has(id)) throw new GraphError(`Two seams are named '${id}'`); seamIds.add(id);
+    if (s.stitch != null && (typeof s.stitch !== 'object' || (s.stitch.spi != null && !(Number(s.stitch.spi) > 0)))) throw new GraphError(`Seam '${id}' stitch is { type, spi, thread }, spi above zero`);
     for (const side of ['a', 'b']) {
       // A side is one segment, part of one (from, to as fractions of its length), or several that follow one another along the outline.
       const ref = s[side], p = patterns.get(ref?.pattern), span = seamSide(ref), gone = span.segments.find((sid) => !p?.segments.has(sid));
