@@ -15,7 +15,7 @@ const pattern = z.object({
   points: z.array(point), segments: z.array(segment), contours: z.array(z.array(z.string()).min(3)),
   allowances: z.record(z.number().nonnegative()).optional(),
   notches: z.array(z.object({ segment: z.string(), at: z.number().min(0).max(1), depth: z.number().positive().optional(), kind: z.string().optional() })).optional(),
-  grain: z.object({ angle: z.number() }).optional(), internalLines: z.array(z.any()).optional(),
+  grain: z.object({ angle: z.number() }).optional(), internalLines: z.array(z.any()).optional(), artworks: z.array(z.object({ id: z.string(), image: z.string().describe('data:image/... or an http(s) URL'), at: z.array(z.number()).length(2).describe('centre on the flat pattern, mm'), width: z.number().positive(), height: z.number().positive(), angle: z.number().optional().describe('degrees counter-clockwise') })).optional().describe('prints, logos, embroidery placed on the piece; drawn on the cloth in 3D and listed in the tech pack'),
   placement: z.object({ region: z.enum(['front', 'back', 'left', 'right', 'left-arm', 'right-arm', 'left-leg', 'right-leg']).optional(), anchor: z.enum(['centre', 'shoulder']).optional(), layer: z.number().optional(), offset: z.array(z.number()).length(3).optional(),
     body: z.string().optional().describe('Place the piece on this body instead of the avatar'), side: z.enum(['top', 'bottom', 'front', 'back', 'left', 'right']).optional(), at: z.array(z.number()).length(3).optional(), normal: z.array(z.number()).length(3).optional(), up: z.array(z.number()).length(3).optional() }).optional(),
   shrink: z.object({ warp: z.number().optional(), weft: z.number().optional() }).optional(), freeze: z.boolean().optional(), strengthen: z.number().positive().optional(),
