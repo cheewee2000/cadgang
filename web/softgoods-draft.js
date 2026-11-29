@@ -41,9 +41,16 @@ function usedElsewhere(d, pid, id) {
   return JSON.stringify(rest).includes(JSON.stringify(id)) || (p.notches || []).some((n) => n.point === id);
 }
 
-export function movePoint(d, pid, qid, x, y) {
+/** A point moved to (x, y). A piece made by MIRROR and its original are each other's other hand, so the twin point moves too,
+ *  turned over in the mirror line; `linked: false` moves this one alone. */
+export function movePoint(d, pid, qid, x, y, { linked = true } = {}) {
   d = clone(d); const q = pieceOf(d, pid).points.find((v) => v.id === qid); if (!q) throw new Error(`No point '${qid}'`);
-  q.x = r2(x); q.y = r2(y); return d;
+  const dx = r2(x) - q.x, dy = r2(y) - q.y; q.x = r2(x); q.y = r2(y);
+  const own = pieceOf(d, pid).mirrorOf, other = own ? null : d.patterns.find((p) => p.mirrorOf?.pattern === pid), link = own || other?.mirrorOf;
+  const twinPid = own ? own.pattern : other?.id, twinQid = own ? own.points[qid] : Object.keys(link?.points || {}).find((k) => link.points[k] === qid);
+  const t = linked && twinQid && d.patterns.find((p) => p.id === twinPid)?.points.find((v) => v.id === twinQid);
+  if (t) { const [ux, uy] = link.u, k = 2 * (dx * ux + dy * uy); t.x = r2(t.x + k * ux - dx); t.y = r2(t.y + k * uy - dy); }
+  return d;
 }
 
 /** A new piece from an outline clicked round (three or more points, either way round): straight edges, 10 mm allowance. */
@@ -244,7 +251,7 @@ export const origin = (pts) => { const x0 = Math.min(...pts.map((q) => q.x)), y0
 const TOOLS = ['move', 'pen', 'point', 'curve', 'seam', 'delete', 'dart', 'pleat', 'cut', 'line', 'notch', 'allowance', 'mirror', 'grade', 'trim'];
 // The numbers a tool takes from the board's two fields: [label, default] each.
 export const AMOUNTS = { dart: [['width mm', 20], ['length mm', 80]], pleat: [['intake mm', 30]], allowance: [['allowance mm', 10]], trim: [['elastic ratio', 0.8]] };
-const HELP = { trim: 'a spot trim: click inside a piece or on an edge (10 mm in) · a length trim: click the edge it runs along', move: 'drag a point or a handle · drag the board to pan', pen: 'click the corners of a new piece · click the first one or press Enter to close · Esc cancels', point: 'click an edge to put a point on it', curve: 'click a straight edge to bend it (then drag its handles), a curved one to straighten it', seam: 'click an edge, then the edge it is sewn to', delete: 'click a point, a seam or inside a piece to delete it', dart: 'click an edge where the dart goes: width and length from the fields', pleat: 'click an edge where the pleat goes: intake from the field', cut: 'click two places on a piece\'s edge: it is cut in two along the line and the cut is sewn', line: 'click two places inside a piece for a stitch or placement line', notch: 'click an edge to notch it there', allowance: 'click an edge to give it the allowance in the field', mirror: 'click an edge: the piece is mirrored across it, the other hand', grade: 'drag a point to where it is in the size chosen; every size is drawn over the base' };
+const HELP = { trim: 'a spot trim: click inside a piece or on an edge (10 mm in) · a length trim: click the edge it runs along', move: 'drag a point or a handle (the twin on a mirrored piece follows; ⌥ moves one alone) · drag the board to pan', pen: 'click the corners of a new piece · click the first one or press Enter to close · Esc cancels', point: 'click an edge to put a point on it', curve: 'click a straight edge to bend it (then drag its handles), a curved one to straighten it', seam: 'click an edge, then the edge it is sewn to', delete: 'click a point, a seam or inside a piece to delete it', dart: 'click an edge where the dart goes: width and length from the fields', pleat: 'click an edge where the pleat goes: intake from the field', cut: 'click two places on a piece\'s edge: it is cut in two along the line and the cut is sewn', line: 'click two places inside a piece for a stitch or placement line', notch: 'click an edge to notch it there', allowance: 'click an edge to give it the allowance in the field', mirror: 'click an edge: the piece is mirrored across it, the other hand', grade: 'drag a point to where it is in the size chosen; every size is drawn over the base' };
 
 /**
  * The drafting board on `canvas`. getDoc() is the page's document; commit(next) PUTs it and resolves to the saved document
@@ -385,7 +392,7 @@ export function createDraftBoard({ canvas, getDoc, commit, operate, amounts = ()
         const base = getDoc().patterns.find((q) => q.id === drag.point.pattern).points.find((v) => v.id === drag.point.id), dx = Math.round(2 * (at.x - o.dx - base.x)) / 2, dy = Math.round(2 * (at.y - o.dy - base.y)) / 2;
         local = gradePoint(getDoc(), size, drag.point.pattern, drag.point.id, dx, dy); drag.moved = true; say(`${drag.point.id} in ${size} · dx ${dx} dy ${dy} mm`); draw(); return;
       }
-      local = movePoint(getDoc(), drag.point.pattern, drag.point.id, at.x - o.dx, at.y - o.dy); drag.moved = true;
+      local = movePoint(getDoc(), drag.point.pattern, drag.point.id, at.x - o.dx, at.y - o.dy, { linked: !e.altKey }); drag.moved = true;
       const p = local.patterns.find((q) => q.id === drag.point.pattern), q = p.points.find((v) => v.id === drag.point.id); say(`${q.id} · x ${q.x.toFixed(1)} y ${q.y.toFixed(1)} mm`); draw(); return;
     }
     if (tool === 'pen' && pen.length) { drag = { at: [X, Y] }; draw(); return; }
