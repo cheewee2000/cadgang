@@ -198,6 +198,17 @@ export function setMate(d, id, place) {
 /** The seam constructions of src/core/softgoods-trims.js SEAM_KINDS. */
 export const SEAM_KINDS = ['plain', 'overlock', 'gather', 'elastic', 'flat-felled', 'french', 'lapped', 'bound', 'topstitched', 'double-topstitched'];
 /** A seam's kind, and flip: whether its second side runs the other way (a seam sewn twisted is flipped). */
+/** A material's texture: a picture of the cloth tiled across every piece cut from it, along the grain, one tile `width` mm
+ *  wide (height keeps the image's proportion). Laid over the material's colour by multiplying, so a colorway still recolours it.
+ *  No image clears it; width alone resizes the tile. */
+export function setTexture(d, mid, image, { width, aspect } = {}) {
+  d = clone(d); const m = ((d.materials ||= {})[mid] ||= {});
+  if (image === null || image === '') { delete m.texture; return d; }
+  const t = m.texture || {}, w = r2(Number(width ?? t.width ?? 100)); if (!(w > 0)) throw new Error('A texture tile is wider than 0 mm');
+  const k = aspect > 0 ? aspect : t.width && t.height ? t.width / t.height : 1;
+  m.texture = { image: String(image ?? t.image), width: w, height: r2(w / k) }; if (!m.texture.image || m.texture.image === 'undefined') throw new Error('A texture needs an image'); return d;
+}
+
 /** Artwork placed on a piece: a print, a logo, an embroidery. { id, image (a data: or http(s) URL), at: [x, y] its centre on the
  *  flat pattern in mm, width and height mm, angle degrees counter-clockwise }. A new one sits in the middle of the piece, a third of it wide. */
 export function addArtwork(d, pid, image, { aspect = 1, at, width } = {}) {

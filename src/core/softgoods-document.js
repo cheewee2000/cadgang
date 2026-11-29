@@ -93,6 +93,9 @@ export function validateSoftgoodsDocument(value) {
     patterns.set(id, { ...raw, points, segments });
   }
   const seamIds = new Set();
+  for (const [id, m] of Object.entries(d.materials || {})) if (m?.texture != null) {
+    const t = m.texture; if (!(typeof t.image === 'string' && /^(data:image\/|https?:\/\/)/.test(t.image) && t.width > 0 && t.height > 0)) throw new GraphError(`Material '${id}' texture is { image: a data:image/ or http(s) URL, width, height } in mm`);
+  }
   for (const p of d.patterns) for (const a of p.artworks || []) {
     if (!(typeof a?.image === 'string' && /^(data:image\/|https?:\/\/)/.test(a.image))) throw new GraphError(`Artwork '${a?.id}' on '${p.id}' needs image as a data:image/ or http(s) URL`);
     if (!(Array.isArray(a.at) && a.at.length === 2 && a.at.every(Number.isFinite) && a.width > 0 && a.height > 0)) throw new GraphError(`Artwork '${a.id}' on '${p.id}' needs at [x, y] and width and height above zero`);
