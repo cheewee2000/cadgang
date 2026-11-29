@@ -313,6 +313,8 @@ function tick() {
 /** The solver without a page: initialise, advance, return the frame. Tests and scripts call this. */
 export function simulate(input, steps = 0) { initialize(input); state.running = true; for (let i = 0; i < steps; i++) tick(); state.running = false; return snapshot(); }
 /** Carry on from where simulate (or an earlier advance) left the cloth: src/core/softgoods-drape.js steps until it settles. */
+/** A new body for the cloth already in hand: the avatar moving between poses (src/core/softgoods-drape.js drapeMotion). */
+export function setCollisionBody(body) { state.input = { ...state.input, collisionBody: body }; }
 export function advance(steps = 1) { state.running = true; for (let i = 0; i < steps; i++) tick(); state.running = false; return snapshot(); }
 function send() { const m = snapshot(); postMessage(m, [m.positions.buffer, m.strain.buffer, m.pressure.buffer]); }
 function snapshot() {
