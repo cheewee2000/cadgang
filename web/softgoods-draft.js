@@ -198,6 +198,27 @@ export function setMate(d, id, place) {
 /** The seam constructions of src/core/softgoods-trims.js SEAM_KINDS. */
 export const SEAM_KINDS = ['plain', 'overlock', 'gather', 'elastic', 'flat-felled', 'french', 'lapped', 'bound', 'topstitched', 'double-topstitched'];
 /** A seam's kind, and flip: whether its second side runs the other way (a seam sewn twisted is flipped). */
+/** Artwork placed on a piece: a print, a logo, an embroidery. { id, image (a data: or http(s) URL), at: [x, y] its centre on the
+ *  flat pattern in mm, width and height mm, angle degrees counter-clockwise }. A new one sits in the middle of the piece, a third of it wide. */
+export function addArtwork(d, pid, image, { aspect = 1, at, width } = {}) {
+  d = clone(d); const p = pieceOf(d, pid), xs = p.points.map((q) => q.x), ys = p.points.map((q) => q.y), taken = new Set((p.artworks || []).map((a) => a.id));
+  let k = 1; while (taken.has(`${pid}_art_${k}`)) k++;
+  const w = r2(width ?? (Math.max(...xs) - Math.min(...xs)) / 3), centre = at || [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
+  p.artworks = [...(p.artworks || []), { id: `${pid}_art_${k}`, image: String(image), at: centre.map(r2), width: w, height: r2(w / (aspect > 0 ? aspect : 1)), angle: 0 }]; return d;
+}
+/** One artwork's x, y, width (height keeps the image's proportion), height or angle. */
+export function setArtwork(d, pid, id, { x, y, width, height, angle } = {}) {
+  d = clone(d); const a = (pieceOf(d, pid).artworks || []).find((v) => v.id === id); if (!a) throw new Error(`No artwork '${id}'`);
+  if (x != null) a.at[0] = r2(x); if (y != null) a.at[1] = r2(y); if (angle != null) a.angle = r2(angle);
+  if (width != null) { a.height = r2(a.height * Number(width) / a.width); a.width = r2(width); } if (height != null) a.height = r2(height); return d;
+}
+export const removeArtwork = (d, pid, id) => { d = clone(d); const p = pieceOf(d, pid); p.artworks = (p.artworks || []).filter((a) => a.id !== id); if (!p.artworks.length) delete p.artworks; return d; };
+/** The four corners of an artwork on the flat pattern, counter-clockwise from its lower left. */
+export function artworkCorners(a) {
+  const t = (a.angle || 0) * Math.PI / 180, c = Math.cos(t), s = Math.sin(t), w = a.width / 2, h = a.height / 2;
+  return [[-w, -h], [w, -h], [w, h], [-w, h]].map(([u, v]) => ({ x: a.at[0] + u * c - v * s, y: a.at[1] + u * s + v * c }));
+}
+
 /** Colorways: the same design in other colours. Each is { id, name, colors: { material: '#rrggbb' } }; a material it does not
  *  name keeps its own colour. A new one starts from the colours the materials have now. */
 export function addColorway(d, name) {
@@ -339,6 +360,7 @@ export function createDraftBoard({ canvas, getDoc, commit, operate, amounts = ()
       // Internal lines dashed; a notch a short tick into the piece from the stitch line (inward is left of a counter-clockwise edge).
       for (const l of p.internalLines || []) { const s = Array.isArray(l) ? { type: 'line', a: l[0], b: l[1] } : l; if (m.has(s.a) && m.has(s.b)) try { line(p.id, sample(p, s, 24), { dash: [3, 3] }); } catch { /* a line this board cannot read */ } }
       for (const n of p.notches || []) { const s = p.segments.find((v) => v.id === n.segment); if (!s) continue; const q = sample(p, s, 64), last = q.length - 1, g = (n.at ?? 0.5) * last, i = Math.min(last - 1, Math.floor(g)), u = q[i], v = q[i + 1], L = Math.hypot(v.x - u.x, v.y - u.y) || 1, at = { x: u.x + (v.x - u.x) * (g - i), y: u.y + (v.y - u.y) * (g - i) }, tick = 6 / f.k; line(p.id, [at, { x: at.x - (v.y - u.y) / L * tick, y: at.y + (v.x - u.x) / L * tick }], { width: 2 }); }
+      for (const a of p.artworks || []) { const q = artworkCorners(a); line(p.id, [...q, q[0]], { color: '#6b2bd9', dash: [6, 3] }); const [X, Y] = f.toScreen(p.id, q[3]); x.fillStyle = '#6b2bd9'; x.fillText(a.id, X, Y - 3); }
       for (const s of p.segments) if (s.type === 'bezier') { line(p.id, [m.get(s.a), m.get(s.c1)], { color: '#999' }); line(p.id, [m.get(s.b), m.get(s.c2)], { color: '#999' }); }
       const handles = new Set(p.segments.flatMap((s) => [s.c, s.c1, s.c2]).filter(Boolean));
       for (const q of p.points) { const [X, Y] = f.toScreen(p.id, q), hot = is(hover, 'point', p.id, q.id); x.fillStyle = hot ? '#e35a1e' : handles.has(q.id) ? '#fff' : '#000'; x.strokeStyle = hot ? '#e35a1e' : '#000'; x.lineWidth = 1; if (handles.has(q.id)) { x.beginPath(); x.arc(X, Y, 3.5, 0, 2 * Math.PI); x.fill(); x.stroke(); } else x.fillRect(X - 3, Y - 3, 6, 6); }

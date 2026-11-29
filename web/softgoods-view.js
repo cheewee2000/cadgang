@@ -185,12 +185,23 @@ export function createClothView({ host, scheme = () => 'trackpad', onSelect = ()
     body.updateMatrixWorld(true);
   }
 
+  /** A texture of the flat piece: the colour all over, each artwork drawn at its place; userData.uv is each rest vertex's 0..1 place on it. */
+  function flatPicture(uv, css, artworks) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (let i = 0; i < uv.length; i += 2) { x0 = Math.min(x0, uv[i]); x1 = Math.max(x1, uv[i]); y0 = Math.min(y0, uv[i + 1]); y1 = Math.max(y1, uv[i + 1]); }
+    const w = Math.max(1, x1 - x0), h = Math.max(1, y1 - y0), k = Math.min(4, 2048 / Math.max(w, h)), c = document.createElement('canvas'); c.width = Math.ceil(w * k); c.height = Math.ceil(h * k);
+    const g = c.getContext('2d'), tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    tex.userData.uv = new Float32Array(uv.length); for (let i = 0; i < uv.length; i += 2) { tex.userData.uv[i] = (uv[i] - x0) / w; tex.userData.uv[i + 1] = (uv[i + 1] - y0) / h; }
+    const paint = () => { g.fillStyle = css; g.fillRect(0, 0, c.width, c.height); for (const a of artworks) if (a.img?.complete && a.img.naturalWidth) { g.save(); g.translate((a.at[0] - x0) * k, (y1 - a.at[1]) * k); g.rotate(-(a.angle || 0) * Math.PI / 180); g.drawImage(a.img, -a.width * k / 2, -a.height * k / 2, a.width * k, a.height * k); g.restore(); } tex.needsUpdate = true; dirty = true; };
+    artworks = artworks.map((a) => { const img = new Image(); img.crossOrigin = 'anonymous'; img.onload = paint; img.src = a.image; return { ...a, img }; });
+    paint(); return tex;
+  }
+
   /** What the solver was given: the meshes' boundary chains, the seams' pairs, elastics, folds, the materials and the body. */
   function setInput(next) { input = next; stale = true; setBody(next?.collisionBody?.shapes); floor = next?.collisionBody ? floorOf(next.collisionBody) : 0; shapes = trimShapes(next?.trims); if (!fitted) refit = true; dirty = true; }   // the bodies are framed before the first frame comes
 
   // One mesh per piece, with buffers the size of the piece. Runs when the solver's mesh changes, never per frame.
   function build(frame) {
-    for (const p of pieces) p.geo.dispose();
+    for (const p of pieces) { p.geo.dispose(); if (p.mesh.material !== clothMat) { p.mesh.material.map?.dispose(); p.mesh.material.dispose(); } }
     cloth.clear();
     const meshOf = new Map((input?.meshes || []).map((m) => [m.id, m])), specOf = new Map((input?.patterns || []).map((p) => [p.id, p]));
     pieces = frame.pieces.map((pc) => {
@@ -198,7 +209,10 @@ export function createClothView({ host, scheme = () => 'trackpad', onSelect = ()
       geo.setAttribute('position', attr()); geo.setAttribute('normal', attr()); geo.setAttribute('color', attr()); geo.setIndex(Array.from(pc.triangles));
       const mesh = new THREE.Mesh(geo, clothMat), over = new THREE.Mesh(geo, wireMat);
       mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = over.frustumCulled = false; mesh.userData.piece = pc.id; over.visible = wire; over.raycast = () => {}; cloth.add(mesh, over);
-      return { id: pc.id, off: pc.off, count: pc.count, geo, mesh, over, base: linear(materialCss(input?.materials, specOf.get(pc.id)?.material || pc.id)), chains: meshOf.get(pc.id)?.segmentVertices || {} };
+      const css = materialCss(input?.materials, specOf.get(pc.id)?.material || pc.id), art = specOf.get(pc.id)?.artworks, uv = meshOf.get(pc.id)?.uv;
+      // A piece with artwork is drawn from a picture of its flat pattern: its colour, then each artwork where it sits, mapped by the rest (u, v).
+      if (art?.length && uv?.length === pc.count * 2) { mesh.material = clothMat.clone(); mesh.material.map = flatPicture(uv, css, art); geo.setAttribute('uv', new THREE.BufferAttribute(mesh.material.map.userData.uv, 2)); }
+      return { id: pc.id, off: pc.off, count: pc.count, geo, mesh, over, base: mesh.material === clothMat ? linear(css) : [1, 1, 1], chains: meshOf.get(pc.id)?.segmentVertices || {} };
     });
     total = frame.positions.length / 3;
     const byId = new Map(pieces.map((p) => [p.id, p])), seamSegs = [], threadSegs = [];

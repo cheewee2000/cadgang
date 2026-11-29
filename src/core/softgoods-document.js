@@ -93,6 +93,10 @@ export function validateSoftgoodsDocument(value) {
     patterns.set(id, { ...raw, points, segments });
   }
   const seamIds = new Set();
+  for (const p of d.patterns) for (const a of p.artworks || []) {
+    if (!(typeof a?.image === 'string' && /^(data:image\/|https?:\/\/)/.test(a.image))) throw new GraphError(`Artwork '${a?.id}' on '${p.id}' needs image as a data:image/ or http(s) URL`);
+    if (!(Array.isArray(a.at) && a.at.length === 2 && a.at.every(Number.isFinite) && a.width > 0 && a.height > 0)) throw new GraphError(`Artwork '${a.id}' on '${p.id}' needs at [x, y] and width and height above zero`);
+  }
   const colorwayIds = new Set(); if (d.colorways != null && !Array.isArray(d.colorways)) throw new GraphError('colorways must be an array');
   for (const c of d.colorways || []) {
     const id = identifier(c?.id, 'colorway'); if (colorwayIds.has(id)) throw new GraphError(`Two colorways are named '${id}'`); colorwayIds.add(id);
