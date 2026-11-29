@@ -47,6 +47,13 @@ export function measureAvatar(avatar = {}) {
   return { ...(avatar.size ? { size: avatar.size } : {}), ...m, ...(avatar.depth != null ? { depth: positive(avatar.depth, 'depth') } : {}), ...(avatar.centreZ != null ? { centreZ: Number(avatar.centreZ) } : {}), ease, pose: avatar.pose || 'a', ...(Object.keys(joints).length ? { joints } : {}) };
 }
 
+/** Every joint on both sides as {abduct, flex}, degrees: the pose's, under the avatar's own joints. Given back as joints, they hold the pose exactly. */
+export function effectiveJoints(avatar) {
+  const m = measureAvatar(avatar), pose = POSES[m.pose], out = {};
+  for (const name of JOINTS) for (const side of Object.keys(SIDES)) { const key = `${side}${name[0].toUpperCase()}${name.slice(1)}`, j = { ...jointOf(name, pose[name]), ...(m.joints?.[name] || {}), ...(m.joints?.[key] || {}) }; out[key] = { abduct: j.abduct || 0, flex: j.flex || 0 }; }
+  return out;
+}
+
 /** Semi-axes [across, deep] of the ellipse `around` mm round: deep is `ratio` of across, or the half depth itself when given (Ramanujan's perimeter). */
 function ellipse(around, ratio, deep) {
   const per = (a, b) => Math.PI * (3 * (a + b) - Math.sqrt((3 * a + b) * (a + 3 * b)));

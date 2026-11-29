@@ -12,7 +12,8 @@ import { collisionBody, loadBodies, loadedBodies, primeBodies, bodyStamps } from
 import { resolveMaterials } from './softgoods-fabrics.js';
 import { closures, trimsInput } from './softgoods-trims.js';
 import { conformLines, physicsInput } from './softgoods-physics.js';
-import { simulate, advance, FOLDING } from '../../web/softgoods-worker.js';
+import { simulate, advance, setCollisionBody, FOLDING } from '../../web/softgoods-worker.js';
+import { effectiveJoints } from './softgoods-avatar.js';
 
 /** What the solver starts from: the meshed patterns, their resolved seams, where each piece stands and the body.
  *  The page gets the same from GET /api/softgoods/simulation-input (src/server/softgoods.js); test/softgoods-drape.test.js holds the two equal. */
@@ -50,6 +51,26 @@ function run(document, options) {
     return { id: m.id, name: pattern.name || m.id, material: pattern.material || '', off, count, positions: frame.positions.slice(off * 3, (off + count) * 3), uv: Float32Array.from(m.uv), triangles: Uint32Array.from(m.triangles), strain: frame.strain.slice(off, off + count), pressure: frame.pressure.slice(off, off + count), area, segmentVertices: m.segmentVertices };
   });
   return { revision: document.revision ?? 0, options, steps, settled: residual < options.tolerance, residual, units: { length: 'mm', strain: 'ratio', pressure: 'Pa', residual: 'mm per step, root mean square' }, up: 'z', pressureAvailable: !!frame.diagnostics.pressure.available, pieces, seams: input.seams, body: input.collisionBody };
+}
+
+/**
+ * The garment as the avatar moves: settled on the avatar's own pose, then the body eased (smoothstep) to `to` ({ pose, joints },
+ * over the avatar's own) across `frames` frames, the cloth stepped `stepsPerFrame` steps for each. Frame 0 is the settled
+ * drape; every frame has the same pieces and vertices, so src/core/softgoods-drape-export.js can write them as morph targets.
+ * ponytail: runs on the caller's thread (seconds for a garment); a worker thread like drapeDocumentAsync if it ever blocks pages.
+ */
+export function drapeMotion(document, { to = {}, frames = 24, stepsPerFrame = 15, fps = 24, ...options } = {}) {
+  const avatar = document.simulation?.avatar; if (!avatar) throw new GraphError('A motion moves the avatar: give the design an avatar first');
+  const clamp = (v, lo, hi, d) => Math.round(Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) ? Number(v) : d)));
+  const n = clamp(frames, 2, 240, 24), per = clamp(stepsPerFrame, 1, 200, 15), from = effectiveJoints(avatar), end = effectiveJoints({ ...avatar, ...to, joints: { ...avatar.joints, ...to.joints } });
+  const start = run(document, optionsOf(options)), out = [start];
+  for (let f = 1; f <= n; f++) {
+    const t = f / n, s = t * t * (3 - 2 * t), joints = Object.fromEntries(Object.entries(from).map(([k, a]) => [k, { abduct: a.abduct + (end[k].abduct - a.abduct) * s, flex: a.flex + (end[k].flex - a.flex) * s }]));
+    const body = collisionBody({ ...document, simulation: { ...document.simulation, avatar: { ...avatar, joints } } }); setCollisionBody(body);
+    const frame = advance(per); if (!frame.positions.every(Number.isFinite)) throw new GraphError(`The cloth solver lost the cloth at frame ${f} of the motion`);
+    out.push({ ...start, body, pieces: start.pieces.map((p) => ({ ...p, positions: frame.positions.slice(p.off * 3, (p.off + p.count) * 3), strain: frame.strain.slice(p.off, p.off + p.count), pressure: frame.pressure.slice(p.off, p.off + p.count) })) });
+  }
+  return { frames: out, fps: clamp(fps, 1, 120, 24), stepsPerFrame: per, from, to: end };
 }
 
 // The last few drapes, by what was draped and how: an export of three formats, or a fit report after a measurement, runs the solver once.

@@ -12,6 +12,8 @@ import { GraphError } from './errors.js';
 import { resolveMaterials } from './softgoods-fabrics.js';
 
 export const DRAPE_FORMATS = ['glb', 'obj', 'fit'];
+/** The garment moving with the avatar (src/core/softgoods-drape.js drapeMotion): <name>_motion.glb, one morph target per frame. */
+export const MOTION_FORMATS = ['motion'];
 
 const M = 0.001;
 const GREY = [0.8, 0.8, 0.8], BODY = [0.6, 0.6, 0.6];
@@ -70,12 +72,12 @@ export function drapeScene(document, drape, { thickness = false, avatar = false,
 }
 
 /** Binary glTF 2.0: a 12-byte header, the JSON chunk, the BIN chunk. Typed arrays are written as they lie in memory, which is little-endian on every machine this runs on. */
-export function drapeGLB(scene, name = 'softgoods') {
+export function drapeGLB(scene, name = 'softgoods', motion = null) {
   const bytes = [], bufferViews = [], accessors = []; let length = 0;
   const add = (array, type, target, bounds = false) => {
     const size = { SCALAR: 1, VEC2: 2, VEC3: 3 }[type], accessor = { bufferView: bufferViews.length, componentType: array instanceof Uint32Array ? 5125 : 5126, count: array.length / size, type };
     if (bounds) { accessor.min = Array(size).fill(Infinity); accessor.max = Array(size).fill(-Infinity); for (let i = 0; i < array.length; i++) { accessor.min[i % size] = Math.min(accessor.min[i % size], array[i]); accessor.max[i % size] = Math.max(accessor.max[i % size], array[i]); } }
-    bufferViews.push({ buffer: 0, byteOffset: length, byteLength: array.byteLength, target }); bytes.push(Buffer.from(array.buffer, array.byteOffset, array.byteLength)); length += array.byteLength;
+    bufferViews.push({ buffer: 0, byteOffset: length, byteLength: array.byteLength, ...(target ? { target } : {}) }); bytes.push(Buffer.from(array.buffer, array.byteOffset, array.byteLength)); length += array.byteLength;
     return accessors.push(accessor) - 1;
   };
   const nodes = [], meshes = [], groups = new Map();
@@ -83,13 +85,23 @@ export function drapeGLB(scene, name = 'softgoods') {
     const attributes = { POSITION: add(p.positions, 'VEC3', 34962, true), NORMAL: add(p.normals, 'VEC3', 34962) };
     if (p.uv) attributes.TEXCOORD_0 = add(Float32Array.from(p.uv, (x, i) => (i % 2 ? 1 - x : x)), 'VEC2', 34962);
     if (p.strain) attributes._STRAIN = add(p.strain, 'SCALAR', 34962); if (p.pressure) attributes._PRESSURE = add(p.pressure, 'SCALAR', 34962);
-    meshes.push({ name: p.name, primitives: [{ attributes, indices: add(p.indices, 'SCALAR', 34963), material: scene.materials.findIndex((m) => m.name === p.material), mode: 4 }] });
+    // A motion: every later frame is a morph target of this part (its moves from frame 0), switched on in turn by the animation.
+    const k = scene.parts.indexOf(p), delta = (a, b) => Float32Array.from(a, (v, i) => v - b[i]);
+    const targets = motion?.scenes.slice(1).map((s) => ({ POSITION: add(delta(s.parts[k].positions, p.positions), 'VEC3', 34962, true), NORMAL: add(delta(s.parts[k].normals, p.normals), 'VEC3', 34962) }));
+    meshes.push({ name: p.name, primitives: [{ attributes, indices: add(p.indices, 'SCALAR', 34963), material: scene.materials.findIndex((m) => m.name === p.material), mode: 4, ...(targets ? { targets } : {}) }], ...(targets ? { weights: targets.map(() => 0) } : {}) });
     const group = p.group || 'garment'; if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(nodes.push({ name: p.name, mesh: meshes.length - 1, ...(p.title && p.title !== p.name ? { extras: { title: p.title } } : {}) }) - 1);
   }
   const roots = [...groups].map(([group, children]) => nodes.push({ name: group, children }) - 1);
+  let animations;
+  if (motion) {
+    const F = motion.scenes.length - 1, times = Float32Array.from({ length: F + 1 }, (_, i) => i / motion.fps), weights = new Float32Array((F + 1) * F);
+    for (let i = 1; i <= F; i++) weights[i * F + i - 1] = 1;
+    const input = add(times, 'SCALAR', undefined, true), output = add(weights, 'SCALAR');
+    animations = [{ name: 'motion', samplers: [{ input, output, interpolation: 'LINEAR' }], channels: meshes.map((_, m) => ({ sampler: 0, target: { node: nodes.findIndex((n) => n.mesh === m), path: 'weights' } })) }];
+  }
   const json = { asset: { version: '2.0', generator: 'CADgang softgoods' }, scene: 0, scenes: [{ name, nodes: roots, extras: { units: scene.units, up: scene.up, front: scene.front, uv: scene.uv, attributes: { _STRAIN: 'ratio', _PRESSURE: 'Pa' } } }], nodes, meshes,
-    materials: scene.materials.map((m) => ({ name: m.name, pbrMetallicRoughness: { baseColorFactor: [...m.colour.map(linear), 1], metallicFactor: 0, roughnessFactor: 0.9 }, doubleSided: true })), accessors, bufferViews, buffers: [{ byteLength: length }] };
+    materials: scene.materials.map((m) => ({ name: m.name, pbrMetallicRoughness: { baseColorFactor: [...m.colour.map(linear), 1], metallicFactor: 0, roughnessFactor: 0.9 }, doubleSided: true })), accessors, bufferViews, buffers: [{ byteLength: length }], ...(animations ? { animations } : {}) };
   let text = Buffer.from(JSON.stringify(json)); text = Buffer.concat([text, Buffer.alloc((4 - text.length % 4) % 4, 0x20)]);
   const head = Buffer.alloc(20); head.writeUInt32LE(0x46546c67, 0); head.writeUInt32LE(2, 4); head.writeUInt32LE(28 + text.length + length, 8); head.writeUInt32LE(text.length, 12); head.writeUInt32LE(0x4e4f534a, 16);
   const bin = Buffer.alloc(8); bin.writeUInt32LE(length, 0); bin.writeUInt32LE(0x004e4942, 4);
@@ -110,6 +122,17 @@ export function drapeOBJ(scene, name = 'softgoods') {
     v += n; if (p.uv) vt += n;
   }
   return { obj: out.join('\n') + '\n', mtl: scene.materials.map((m) => `newmtl ${safe(m.name)}\nKd ${m.colour.map((c) => f(c, 4)).join(' ')}\nd 1\nillum 1\n`).join('\n') };
+}
+
+/** Write a motion (drapeMotion) as <name>_motion.glb: frame 0 as the meshes, each later frame a morph target, one animation playing them at its fps. */
+export function exportMotion(document, motion, dir, name, { avatar = true, textureMm = 1000 } = {}) {
+  if (!/^[\w.-]+$/.test(name)) throw new GraphError('Export name may contain letters, digits, dot, dash and underscore only');
+  fs.mkdirSync(dir, { recursive: true });
+  const scenes = motion.frames.map((f) => drapeScene(document, f, { avatar, textureMm })), file = path.join(dir, `${name}_motion.glb`);
+  // The body's shapes keep their vertex count from frame to frame (capsules and ellipsoids are resampled the same way, a mesh moves whole), so they morph too.
+  if (scenes.some((s) => s.parts.length !== scenes[0].parts.length || s.parts.some((p, i) => p.positions.length !== scenes[0].parts[i].positions.length))) throw new GraphError('The motion changed the mesh between frames');
+  fs.writeFileSync(file, drapeGLB(scenes[0], name, { scenes, fps: motion.fps }));
+  return { files: [file], frames: motion.frames.length, fps: motion.fps, seconds: +((motion.frames.length - 1) / motion.fps).toFixed(3), stepsPerFrame: motion.stepsPerFrame, settled: motion.frames[0].settled };
 }
 
 /** Write the drape beside the patterns: <name>_drape.glb and/or <name>_drape.obj + .mtl. */
