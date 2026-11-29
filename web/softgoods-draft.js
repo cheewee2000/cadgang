@@ -198,6 +198,24 @@ export function setMate(d, id, place) {
 /** The seam constructions of src/core/softgoods-trims.js SEAM_KINDS. */
 export const SEAM_KINDS = ['plain', 'overlock', 'gather', 'elastic', 'flat-felled', 'french', 'lapped', 'bound', 'topstitched', 'double-topstitched'];
 /** A seam's kind, and flip: whether its second side runs the other way (a seam sewn twisted is flipped). */
+/** Colorways: the same design in other colours. Each is { id, name, colors: { material: '#rrggbb' } }; a material it does not
+ *  name keeps its own colour. A new one starts from the colours the materials have now. */
+export function addColorway(d, name) {
+  d = clone(d); const taken = new Set((d.colorways || []).map((c) => c.id)), base = String(name || 'colorway').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'colorway';
+  let id = base; for (let k = 2; taken.has(id); k++) id = `${base}_${k}`;
+  d.colorways = [...(d.colorways || []), { id, name: String(name || id), colors: Object.fromEntries(Object.entries(d.materials || {}).filter(([, m]) => m?.color).map(([k, m]) => [k, m.color])) }]; return d;
+}
+export function setColorwayColor(d, id, material, color) {
+  d = clone(d); const c = (d.colorways || []).find((v) => v.id === id); if (!c) throw new Error(`No colorway '${id}'`);
+  c.colors = { ...c.colors, [material]: String(color) }; return d;
+}
+export const removeColorway = (d, id) => ({ ...clone(d), colorways: (d.colorways || []).filter((c) => c.id !== id) });
+/** The materials as one colorway colours them (no id, or one not in the document: as they are). */
+export function withColorway(materials, colorways, id) {
+  const c = (colorways || []).find((v) => v.id === id); if (!c) return materials;
+  return Object.fromEntries([...new Set([...Object.keys(materials || {}), ...Object.keys(c.colors || {})])].map((k) => [k, { ...materials?.[k], ...(c.colors?.[k] ? { color: c.colors[k] } : {}) }]));
+}
+
 /** ISO 4915 stitch types the seam editor offers (src/core/softgoods-bom.js STITCH_THREAD has their thread use). */
 export const STITCH_TYPES = ['301', '401', '406', '504', '514', '516', '602', '605'];
 /** A seam's kind, flip (whether its second side runs the other way: a seam sewn twisted is flipped), and stitch spec:
