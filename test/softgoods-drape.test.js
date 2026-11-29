@@ -185,3 +185,19 @@ test('export, measure and check reach the drape over REST and the MCP tools', as
     await assert.rejects(call('/export', { method: 'POST', body: { name: 'wide', formats: ['marker', 'glb'], width: 300, drape: COARSE } }), /across the roll/); assert.ok(!fs.readdirSync(dir).some((f) => f.startsWith('wide_')), 'a marker that cannot be laid writes nothing, the drape included');
   } finally { server.close(); fs.rmSync(dir, { recursive: true }); }
 });
+
+test('a motion: the tunic settles on the A pose, the arms rise to a T over the frames, and the GLB carries a morph target and an animation per frame', async () => {
+  const { drapeMotion } = await import('../src/core/softgoods-drape.js'), { exportMotion } = await import('../src/core/softgoods-drape-export.js'), { arrangeOnAvatar } = await import('../src/core/softgoods-avatar.js');
+  const avatar = { size: 'M', pose: 'a' }, d = validateSoftgoodsDocument({ ...tunic(), ...arrangeOnAvatar(tunic().patterns, avatar), simulation: { avatar } });
+  const m = drapeMotion(d, { to: { pose: 't' }, frames: 4, stepsPerFrame: 5, target: 60, steps: 200 });
+  assert.equal(m.frames.length, 5); assert.equal(m.from.leftShoulder.abduct, 30); assert.equal(m.to.leftShoulder.abduct, 90);
+  const hand = (f) => f.body.shapes.find((s) => s.name === 'left-hand').b[2];
+  assert.ok(hand(m.frames[4]) > hand(m.frames[0]) + 100, 'the arms are up by the last frame');
+  assert.ok(m.frames.every((f) => f.pieces.every((p, i) => p.positions.length === m.frames[0].pieces[i].positions.length && p.positions.every(Number.isFinite))));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-motion-')), out = exportMotion(d, m, dir, 'tunic'), glb = fs.readFileSync(out.files[0]);
+  const json = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString());
+  assert.equal(json.animations[0].channels.length, json.meshes.length); assert.ok(json.meshes.every((q) => q.primitives[0].targets.length === 4 && q.weights.length === 4));
+  const sampler = json.animations[0].samplers[0]; assert.deepEqual([json.accessors[sampler.input].count, json.accessors[sampler.output].count], [5, 20]);
+  assert.equal(out.seconds, +(4 / 24).toFixed(3)); assert.ok(json.meshes.some((q) => /arm|torso|head/i.test(q.name)), 'the avatar moves in it too');
+  assert.throws(() => drapeMotion(tunic(), {}), /avatar/);
+});

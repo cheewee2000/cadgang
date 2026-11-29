@@ -8,8 +8,8 @@ import { SIZES, POSES } from '../core/softgoods-avatar.js';
 import { meshPatternFine } from '../core/softgoods-mesh.js';
 import { resolveSeamCorrespondence } from '../core/softgoods-seams.js';
 import { arrangeDesign, collisionBody, loadBodies } from '../core/softgoods-bodies.js';
-import { drapeDocumentAsync } from '../core/softgoods-drape.js';
-import { exportDrape, DRAPE_FORMATS } from '../core/softgoods-drape-export.js';
+import { drapeDocumentAsync, drapeMotion } from '../core/softgoods-drape.js';
+import { exportDrape, exportMotion, DRAPE_FORMATS, MOTION_FORMATS } from '../core/softgoods-drape-export.js';
 import { measureDrape, fitReport } from '../core/softgoods-measure.js';
 import { checkDesign } from '../core/softgoods-operations.js';
 import { validateSoftgoodsDocument } from '../core/softgoods-document.js';
@@ -63,7 +63,7 @@ function arranged(value, avatar) {
   return d;
 }
 
-const EXPORT_FORMATS = [...PRODUCTION_FORMATS, ...DRAPE_FORMATS];
+const EXPORT_FORMATS = [...PRODUCTION_FORMATS, ...DRAPE_FORMATS, ...MOTION_FORMATS];
 
 // model(): the file the viewer has open ('a.step', or several joined by '|'); live(file): the pack of a project's live cells. A design's bodies may name either.
 export function softgoodsRouter(doc, { exportDir = () => process.cwd(), broadcast = () => {}, model = () => null, live = null } = {}) {
@@ -123,6 +123,7 @@ export function softgoodsRouter(doc, { exportDir = () => process.cwd(), broadcas
     const draped = formats.filter((f) => DRAPE_FORMATS.includes(f)), drape = draped.length ? await drapeDocumentAsync(d, b.drape, bodies(req)) : null, fit = draped.includes('fit') ? fitReport(d, drape) : null;
     const result = exportProduction(d, dir, name, { ...b, formats: formats.filter((f) => PRODUCTION_FORMATS.includes(f)), fit });
     if (drape) { const { files, ...stated } = exportDrape(d, drape, dir, name, { formats: draped, thickness: !!b.thickness, avatar: !!b.avatar, textureMm: b.textureMm ?? 1000 }); result.files.push(...files); result.drape = { settled: drape.settled, steps: drape.steps, residual: drape.residual, target: drape.options.target, ...stated }; }
+    if (formats.includes('motion')) { const m = exportMotion(d, drapeMotion(d, { ...b.drape, ...b.motion }), dir, name, { avatar: b.avatar !== false, textureMm: b.textureMm ?? 1000 }); result.files.push(...m.files); const { files: _f, ...rest } = m; result.motion = rest; }
     if (fit) { const file = path.join(dir, `${name}_fit.json`); fs.writeFileSync(file, JSON.stringify(fit, null, 2)); result.files.push(file); result.fit = { ok: fit.ok, strain: fit.overall.strain, pressure: fit.overall.pressure, contact: fit.overall.contact, ease: fit.ease }; }
     res.json(result);
   } catch (e) { fail(res, e); } });
