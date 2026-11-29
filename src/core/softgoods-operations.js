@@ -64,7 +64,7 @@ export function gradeDocument(document, grade) {
 /** Lengths of the two sides of every seam. A plain seam sews only if they agree within its ease; a gather or elastic seam may differ on purpose. */
 export function seamLengths(document) {
   const patterns = new Map(document.patterns.map((p) => [p.id, p])), length = (ref) => { const p = patterns.get(ref.pattern), side = seamSide(ref); return spanLength(side, side.segments.map((id) => segmentLength(p, p.segments.find((s) => s.id === id)))); };
-  return document.seams.map((s) => { const a = length(s.a), b = length(s.b), mismatch = Math.abs(a - b) / Math.max(a, b, 1e-9); return { id: s.id, kind: s.kind || 'plain', lengthA: +a.toFixed(2), lengthB: +b.toFixed(2), mismatch: +mismatch.toFixed(5), ok: ['gather', 'elastic'].includes(s.kind) || mismatch <= Number(s.ease || 0) + 1e-9 }; });
+  return document.seams.map((s) => { const a = length(s.a), b = length(s.b), mismatch = Math.abs(a - b) / Math.max(a, b, 1e-9); return { id: s.id, kind: s.kind || 'plain', ...(s.stitch ? { stitch: s.stitch } : {}), lengthA: +a.toFixed(2), lengthB: +b.toFixed(2), mismatch: +mismatch.toFixed(5), ok: ['gather', 'elastic'].includes(s.kind) || mismatch <= Number(s.ease || 0) + 1e-9 }; });
 }
 
 /** What a pattern maker checks before cutting: named measurements against their targets and both sides of every seam, at the base size and at every graded size. */

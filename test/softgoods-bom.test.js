@@ -65,3 +65,13 @@ test('the tech pack carries the bill, as JSON and in its HTML', () => {
   assert.match(html, /<h2>BILL OF MATERIALS<\/h2>/); assert.match(html, /<h2>SEAMS AND THREAD<\/h2>/); assert.match(html, /SEAM SCHEDULE/);
   const page = bomPage(pack.bom, 'pouch'); assert.match(page, /"Space Mono"/); assert.ok(!/font-weight:\s*(bold|[5-9]00)|italic|border-radius:\s*[1-9]/.test(page));
 });
+
+test('a seam with a stitch spec is its own bill row: thread by its ISO stitch type, stitch count from SPI, and the spec in the tech pack', async () => {
+  const { setSeam } = await import('../web/softgoods-draft.js'), d0 = pouch(), overlock = d0.seams.find((s) => s.kind === 'overlock').id;
+  const d = setSeam(d0, overlock, { stitch: '504', spi: 12, thread: 'Tex 27 black' }); validateSoftgoodsDocument(d);
+  const row = billOfMaterials(d).seams.byKind.find((k) => k.kind === 'overlock');
+  assert.deepEqual(row, { kind: 'overlock', stitch: { type: '504', spi: 12, thread: 'Tex 27 black' }, count: 1, lengthMm: 200, stitches: Math.round(200 / 25.4 * 12), threadMultiplier: 14, threadMm: 2800 });
+  assert.match(techPackHTML(techPack(d)), /overlock · 504 · 12 SPI · Tex 27 black/);
+  assert.equal(setSeam(d, overlock, { stitch: '', spi: '', thread: '' }).seams.find((s) => s.id === overlock).stitch, undefined, 'cleared, the spec goes');
+  assert.throws(() => validateSoftgoodsDocument(setSeam(d0, overlock, { spi: -1 })), /spi above zero/);
+});

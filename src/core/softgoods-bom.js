@@ -14,6 +14,9 @@ const round = (v, digits = 2) => (v == null || !Number.isFinite(v) ? null : +v.t
 // Thread per mm of seam. 2.5 is the usual rule of thumb for a 301 lockstitch (needle and bobbin thread together); an
 // overlock or cover stitch takes several times more. It is an estimate for ordering, not a measurement.
 export const DEFAULT_THREAD_MULTIPLIER = 2.5;
+// mm of thread per mm of one row, by ISO 4915 stitch type, all its threads together: the thread makers' published rules of
+// thumb at about 10 stitches per inch, for ordering, not measured. A seam whose stitch names one of these uses it.
+export const STITCH_THREAD = { 301: 2.5, 401: 5.5, 406: 18, 504: 14, 514: 18, 516: 20, 602: 25, 605: 32 };
 
 /**
  * Options: everything makeMarkers takes (width, gap, turns, sizes, resolution), and
@@ -38,10 +41,11 @@ export function billOfMaterials(document, { threadMultiplier = DEFAULT_THREAD_MU
   });
   // A seam is as long as its shorter side: a gathered or eased side is drawn up to meet it.
   const kinds = new Map();
-  for (const s of set) for (const seam of seamLengths(s.document)) { const k = kinds.get(seam.kind) || { kind: seam.kind, count: 0, lengthMm: 0 }; k.count += s.units; k.lengthMm += s.units * Math.min(seam.lengthA, seam.lengthB); kinds.set(seam.kind, k); }
-  const rows = (kind) => SEAM_KINDS[kind]?.rows ?? 1;
-  const multiplier = (kind) => (typeof threadMultiplier === 'object' && threadMultiplier ? Number(threadMultiplier[kind] ?? (threadMultiplier.default ?? DEFAULT_THREAD_MULTIPLIER) * rows(kind)) : Number(threadMultiplier) * rows(kind));
-  const byKind = [...kinds.values()].map((k) => ({ kind: k.kind, count: k.count, lengthMm: round(k.lengthMm), threadMultiplier: multiplier(k.kind), threadMm: round(k.lengthMm * multiplier(k.kind)) }));
+  // Seams of one kind sewn with one stitch spec are one row; a seam with no stitch spec is costed by kind as before.
+  for (const s of set) for (const seam of seamLengths(s.document)) { const spec = seam.stitch || {}, key = JSON.stringify([seam.kind, spec.type ?? null, spec.spi ?? null, spec.thread ?? null]), k = kinds.get(key) || { kind: seam.kind, ...(seam.stitch ? { stitch: spec } : {}), count: 0, lengthMm: 0 }; k.count += s.units; k.lengthMm += s.units * Math.min(seam.lengthA, seam.lengthB); kinds.set(key, k); }
+  const rows = (kind) => SEAM_KINDS[kind]?.rows ?? 1, named = (kind) => typeof threadMultiplier === 'object' && threadMultiplier && threadMultiplier[kind] != null;
+  const multiplier = (kind, type = null) => (named(kind) ? Number(threadMultiplier[kind]) : STITCH_THREAD[type] ? STITCH_THREAD[type] * rows(kind) : typeof threadMultiplier === 'object' && threadMultiplier ? Number(threadMultiplier.default ?? DEFAULT_THREAD_MULTIPLIER) * rows(kind) : Number(threadMultiplier) * rows(kind));
+  const byKind = [...kinds.values()].map((k) => { const m = multiplier(k.kind, k.stitch?.type); return { kind: k.kind, ...(k.stitch ? { stitch: k.stitch } : {}), count: k.count, lengthMm: round(k.lengthMm), ...(k.stitch?.spi ? { stitches: Math.round(k.lengthMm / 25.4 * k.stitch.spi * rows(k.kind)) } : {}), threadMultiplier: m, threadMm: round(k.lengthMm * m) }; });
   // Elastic is bought by length: each one's relaxed length (its ratio × the cloth it is sewn to), over every unit of every size.
   const elastics = new Map();
   for (const s of set) for (const e of checkPhysics(s.document)) if (e.kind === 'elastic') { const row = elastics.get(e.id) || { kind: 'elastic', id: e.id, count: 0, lengthMm: 0 }; row.count += s.units; row.lengthMm += s.units * e.relaxed; elastics.set(e.id, row); }
@@ -73,7 +77,7 @@ export function bomHTML(bom) {
   const rows = bom.materials.map((m) => `<tr><td>${esc(m.name)}</td><td>${m.cutPieces}</td><td>${cell(m.netAreaM2)}</td><td>${cell(m.rollWidthMm)}${m.rollWidthSource === 'default' ? ' (assumed)' : ''}</td><td>${m.markerError ? esc(m.markerError) : cell(m.markerLengthMm)}</td><td>${m.efficiency == null ? '' : `${(m.efficiency * 100).toFixed(1)}%`}</td><td>${cell(m.netWeightG)}</td><td>${cell(m.consumedWeightG)}</td><td>${cell(m.cost)}</td></tr>`).join('');
   // With trims the total is cloth and trims together; the cloth's own figure is cost.cloth.
   const cloth = bom.cost.trims !== undefined ? bom.cost.cloth : bom.cost.total;
-  const seams = bom.seams.byKind.map((k) => `<tr><td>${esc(k.kind)}</td><td>${k.count}</td><td>${k.lengthMm}</td><td>${k.threadMultiplier}</td><td>${k.threadMm}</td></tr>`).join('');
+  const seams = bom.seams.byKind.map((k) => `<tr><td>${esc([k.kind, k.stitch?.type, k.stitch?.spi && `${k.stitch.spi} SPI`, k.stitch?.thread].filter(Boolean).join(' · '))}</td><td>${k.count}</td><td>${k.lengthMm}</td><td>${k.threadMultiplier}</td><td>${k.threadMm}</td></tr>`).join('');
   return `<h2>BILL OF MATERIALS</h2><p>${bom.units} unit${bom.units > 1 ? 's' : ''}: ${esc(bom.sizes.map((s) => `${s.size} × ${s.units}`).join(', '))}</p><table><tr><th>Material</th><th>Cut pieces</th><th>Net area m²</th><th>Roll width mm</th><th>Marker length mm</th><th>Yield</th><th>Net weight g</th><th>Consumed weight g</th><th>Cost</th></tr>${rows}</table>${cloth == null ? '' : `<p>Cloth cost ${cloth}${bom.cost.trims !== undefined ? (bom.materials.every((m) => m.cost != null) ? '' : ' (some materials have no price)') : bom.cost.complete ? '' : ' (some materials have no price)'}</p>`}<h2>SEAMS AND THREAD</h2><table><tr><th>Seam kind</th><th>Seams</th><th>Length mm</th><th>Thread × seam</th><th>Thread mm</th></tr>${seams}</table><p>Total seam ${bom.seams.totalMm} mm · thread about ${(bom.thread.lengthMm / 1000).toFixed(1)} m. ${esc(bom.thread.basis)}</p><h2>TRIMS</h2>${bom.trims[0]?.where != null ? `<table><tr><th>Trim</th><th>Kind</th><th>Spec</th><th>Count</th><th>Length each mm</th><th>Total length mm</th><th>Supplier, part</th><th>Cost</th></tr>${bom.trims.map((t) => `<tr><td>${esc(t.name)}</td><td>${esc(t.kind)}</td><td>${esc(t.spec)}</td><td>${t.count}</td><td>${cell(t.lengthMm)}${t.lengthVaries ? ' (varies by size)' : ''}</td><td>${cell(t.totalLengthMm)}</td><td>${esc([t.supplier, t.partNumber].filter(Boolean).join(' '))}</td><td>${cell(t.cost)}</td></tr>`).join('')}</table>${bom.cost.trims == null ? '' : `<p>Trims cost ${bom.cost.trims} · total ${bom.cost.total}${bom.cost.complete ? '' : ' (some lines have no price)'}</p>`}` : `<p>${bom.trims.length ? esc(JSON.stringify(bom.trims)) : 'Not modelled yet.'}</p>`}<ul>${bom.notes.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
 }
 /** The bill as a page of its own, in the CW&T design system. */
