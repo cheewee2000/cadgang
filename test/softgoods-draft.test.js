@@ -139,3 +139,15 @@ test('drafting: a mirrored piece is the other hand of its original, so a dragged
   d = ok(movePoint(d, 'front_mirror', twin.id, t.x - 4, t.y)); assert.equal(piece(d, 'front').points[0].x, src.x + 14, 'the link runs both ways');
   d = ok(movePoint(d, 'front', src.id, 0, 0, { linked: false })); t = piece(d, 'front_mirror').points.find((q) => q.id === twin.id); assert.equal(t.x, at.x - 14);
 });
+
+test('colorways: a new one copies the colours now, recolours a material on its own, shows in the tech pack, and the base is untouched', async () => {
+  const { addColorway, setColorwayColor, withColorway, removeColorway } = await import('../web/softgoods-draft.js');
+  const { techPack, techPackHTML } = await import('../src/core/softgoods-export.js');
+  let d = { ...two(), materials: { shell: { color: '#ffffff' }, lining: {} } }; d = addColorway(d, 'Navy Night'); d = addColorway(d, 'Navy Night');
+  assert.deepEqual(d.colorways.map((c) => c.id), ['navy_night', 'navy_night_2']); assert.deepEqual(d.colorways[0].colors, { shell: '#ffffff' });
+  d = ok(setColorwayColor(d, 'navy_night', 'lining', '#1f3a5f'));
+  assert.equal(withColorway(d.materials, d.colorways, 'navy_night').lining.color, '#1f3a5f'); assert.equal(d.materials.lining.color, undefined);
+  assert.equal(withColorway(d.materials, d.colorways, ''), d.materials);
+  assert.match(techPackHTML(techPack(d)), /COLORWAYS[\s\S]*Navy Night[\s\S]*#1f3a5f/);
+  assert.equal(removeColorway(d, 'navy_night').colorways.length, 1);
+});
