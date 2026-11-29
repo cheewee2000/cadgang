@@ -2,7 +2,7 @@ import { createClothView, strainRGB, pressureRGB, css, materialCss, seamCss, sea
 import * as THREE from 'three';
 import { NURBSCurve } from 'three/addons/curves/NURBSCurve.js';
 import { outlinesFromDxf, importPiece } from './softgoods-dxf.js';
-import { createDraftBoard, sample, setPiece, addSize, removeSize, setMaterial, FABRIC_FIELDS, TRIM_KINDS, removeTrim, REGIONS, SIDES, SEAM_KINDS, STITCH_TYPES, setSeam, addColorway, setColorwayColor, withColorway } from './softgoods-draft.js';
+import { createDraftBoard, sample, setPiece, addSize, removeSize, setMaterial, FABRIC_FIELDS, TRIM_KINDS, removeTrim, REGIONS, SIDES, SEAM_KINDS, STITCH_TYPES, setSeam, addColorway, setColorwayColor, withColorway, addArtwork, setArtwork, removeArtwork } from './softgoods-draft.js';
 const $=(s)=>document.querySelector(s),API='/api/softgoods',esc=v=>String(v??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 async function api(path,{method='GET',body}={}){const r=await fetch(API+path,{method,headers:body?{'Content-Type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||`HTTP ${r.status}`);return d}
 let fabrics={},avatarOptions=null,drafting=false,doc=null,check=null,cut=null,trims=null,marks=null,selectedTrim=null,yaw=-.45,pitch=.18,dist=1,drag=null,frame=null,loading=false,running=false,mapMode='off',selectedPattern=null,view2d={k:1,x:0,y:0};
@@ -137,7 +137,13 @@ el.insertAdjacentHTML('beforeend',`<b class="sub">${esc(mid)} · FABRIC</b><labe
 el.querySelectorAll('[data-m]').forEach(i=>i.onchange=()=>i.dataset.m==='color'&&doc.colorways?.some(c=>c.id===colorway)?board.edit(d=>setColorwayColor(d,colorway,mid,i.value),`${colorway}: ${mid} ${i.value}`):board.edit(d=>setMaterial(d,mid,{[i.dataset.m]:i.value}),`${mid}: ${i.dataset.m} ${i.value||'from the preset'}`));
 const pickColorway=id=>{colorway=id;try{localStorage.setItem('cadgang-softgoods-colorway',id)}catch{}if(lastInput)view?.setInput(shown(lastInput));render()};
 $('#colorway').onchange=e=>{if(e.target.value!=='+'){pickColorway(e.target.value);return}const n=`Colorway ${(doc.colorways||[]).length+1}`,next=addColorway(doc,n);board.edit(()=>next,`${n}: a copy of the colours now; pick COLOUR to change them`);pickColorway(next.colorways.at(-1).id)};
-$('#newMaterial').onkeydown=e=>{const v=e.target.value.trim();if(e.key==='Enter'&&v)board.edit(d=>setPiece(setMaterial(d,v,{}),p.id,{material:v}),`${p.id} is now ${v}`)}}
+$('#newMaterial').onkeydown=e=>{const v=e.target.value.trim();if(e.key==='Enter'&&v)board.edit(d=>setPiece(setMaterial(d,v,{}),p.id,{material:v}),`${p.id} is now ${v}`)};
+// Its artwork: an image placed on the flat piece (a print, a logo), drawn on the board as a dashed box and on the cloth in 3D.
+const artVal=(a,k)=>k==='x'?a.at[0]:k==='y'?a.at[1]:a[k];
+el.insertAdjacentHTML('beforeend',`<b class="sub">${esc(p.id)} · ARTWORK</b>${(p.artworks||[]).map(a=>`<small>${esc(a.id)} · ${a.width} × ${a.height} mm</small>${['x','y','width','angle'].map(k=>`<label>${k.toUpperCase()} ${k==='angle'?'°':'mm'}<input type="number" step="any" data-art="${esc(a.id)}" data-f="${k}" value="${artVal(a,k)}"></label>`).join('')}<button data-art-remove="${esc(a.id)}">REMOVE ${esc(a.id)}</button>`).join('')}<label>ADD IMAGE<input id="artFile" type="file" accept="image/png,image/jpeg,image/svg+xml,image/webp"></label>`);
+el.querySelectorAll('[data-art]').forEach(i=>i.onchange=()=>board.edit(d=>setArtwork(d,p.id,i.dataset.art,{[i.dataset.f]:Number(i.value)}),`${i.dataset.art}: ${i.dataset.f} ${i.value}`));
+el.querySelectorAll('[data-art-remove]').forEach(b=>b.onclick=()=>board.edit(d=>removeArtwork(d,p.id,b.dataset.artRemove),`${b.dataset.artRemove} removed`));
+$('#artFile').onchange=e=>{const f=e.target.files[0];if(!f)return;if(f.size>4e6){$('#status').textContent='artwork image over 4 MB: it is kept in softgoods.json, so make it smaller';return}const r=new FileReader();r.onload=()=>{const img=new Image();img.onload=()=>board.edit(d=>addArtwork(d,p.id,r.result,{aspect:img.naturalWidth/img.naturalHeight}),`artwork placed on ${p.id}: set X, Y, WIDTH, ANGLE`);img.src=r.result};r.readAsDataURL(f)}}
 api('/fabrics').then(f=>{fabrics=f;renderProps()}).catch(()=>{});
 
 // AVATAR: the body the cloth is draped on. A size or pose starts it again from that size's measurements; a measurement edited goes over them.

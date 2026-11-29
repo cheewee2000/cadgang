@@ -151,3 +151,17 @@ test('colorways: a new one copies the colours now, recolours a material on its o
   assert.match(techPackHTML(techPack(d)), /COLORWAYS[\s\S]*Navy Night[\s\S]*#1f3a5f/);
   assert.equal(removeColorway(d, 'navy_night').colorways.length, 1);
 });
+
+test('artwork: placed in the middle of the piece at its image proportion, moved and resized, turned at its corners, listed in the tech pack without the image data', async () => {
+  const { addArtwork, setArtwork, removeArtwork, artworkCorners } = await import('../web/softgoods-draft.js');
+  const { techPack, techPackHTML } = await import('../src/core/softgoods-export.js');
+  const png = 'data:image/png;base64,iVBORw0KGgo=', xs = piece(two(), 'front').points.map((q) => q.x);
+  let d = ok(addArtwork(two(), 'front', png, { aspect: 2 })); let a = piece(d, 'front').artworks[0];
+  assert.equal(a.width, +((Math.max(...xs) - Math.min(...xs)) / 3).toFixed(2)); assert.equal(a.height, +(a.width / 2).toFixed(2));
+  d = ok(setArtwork(d, 'front', a.id, { width: 40, angle: 90, x: 10, y: 20 })); a = piece(d, 'front').artworks[0];
+  assert.deepEqual([a.width, a.height, a.at], [40, 20, [10, 20]]);
+  const c = artworkCorners(a); assert.ok(Math.abs(c[0].x - 20) < 1e-9 && Math.abs(c[0].y - 0) < 1e-9, 'turned 90°, the lower left corner is at +h, -w');
+  const html = techPackHTML(techPack(d)); assert.match(html, /ARTWORK PLACEMENT[\s\S]*front_art_1[\s\S]*data:image\/png embedded/); assert.ok(!html.includes('iVBOR'));
+  assert.throws(() => ok({ ...d, patterns: d.patterns.map((p) => (p.id === 'front' ? { ...p, artworks: [{ ...a, image: 'javascript:1' }] } : p)) }), /data:image/);
+  assert.equal(removeArtwork(d, 'front', a.id).patterns.find((p) => p.id === 'front').artworks, undefined);
+});
