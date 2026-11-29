@@ -240,6 +240,8 @@ const OPS = {
     const swap = (x) => (x.startsWith(`${pid}_`) ? `${newId}_${x.slice(pid.length + 1)}` : x), renamer = (ids) => (new Set(ids.map(swap)).size === ids.length ? swap : (x) => x);
     const rp = renamer(p.points.map((q) => q.id)), rs = renamer(p.segments.map((q) => q.id));
     const copy = { ...clone(p), ...reflected(p, o, u, rp, rs), id: newId, name: name || `${p.name || pid} mirrored` };
+    // The copy stays the original's other hand: a point dragged on the board moves its twin, turned over (web/softgoods-draft.js movePoint).
+    copy.mirrorOf = { pattern: pid, u: u.map((v) => +v.toFixed(12)), points: Object.fromEntries(p.points.map((q) => [rp(q.id), q.id])) };
     if (p.grain) copy.grain = { ...p.grain, angle: +((((2 * Math.atan2(u[1], u[0]) * 180 / Math.PI - Number(p.grain.angle)) % 180) + 180) % 180).toFixed(9) };
     if (copy.placement) {
       const region = { left: 'right', right: 'left' }[copy.placement.region] || copy.placement.region, offset = copy.placement.offset;

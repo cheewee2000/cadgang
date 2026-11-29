@@ -130,3 +130,12 @@ test('drafting: an elastic along an edge gathers by its ratio, and goes with its
   assert.deepEqual(d.elastics, [{ id: 'elastic_1', pattern: 'front', segment: 'front_top', ratio: 0.7 }]); assert.equal(d.trims[0].elastic, 'elastic_1');
   assert.deepEqual(ok(removeTrim(d, 'elastic_1')).elastics, []); assert.throws(() => addTrim(two(), 'elastic', { along: [{ pattern: 'front', segment: 'front_top' }] }, { ratio: 2 }), /ratio/);
 });
+
+test('drafting: a mirrored piece is the other hand of its original, so a dragged point moves its twin turned over, and ⌥ moves one alone', async () => {
+  const { mirror } = await import('../src/core/softgoods-edit.js');
+  let d = mirror(two(), { pattern: 'front', axis: 'y' }); const m = piece(d, 'front_mirror'), src = piece(d, 'front').points[0], twin = m.points.find((q) => m.mirrorOf.points[q.id] === src.id), at = { x: twin.x, y: twin.y };
+  d = ok(movePoint(d, 'front', src.id, src.x + 10, src.y + 5)); let t = piece(d, 'front_mirror').points.find((q) => q.id === twin.id);
+  assert.deepEqual([t.x, t.y], [at.x - 10, at.y + 5], 'across a vertical axis x turns over and y does not');
+  d = ok(movePoint(d, 'front_mirror', twin.id, t.x - 4, t.y)); assert.equal(piece(d, 'front').points[0].x, src.x + 14, 'the link runs both ways');
+  d = ok(movePoint(d, 'front', src.id, 0, 0, { linked: false })); t = piece(d, 'front_mirror').points.find((q) => q.id === twin.id); assert.equal(t.x, at.x - 14);
+});
