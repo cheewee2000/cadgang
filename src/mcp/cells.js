@@ -11,6 +11,72 @@
 import { z } from 'zod';
 import { ask } from '../ask.js';
 
+/** Vocabulary only some parts need, kept out of every turn's context: cadgang_reference serves it by topic. */
+const CELL_TOPICS = {
+  sheetmetal: `sm — sheet metal bent from one flat sheet, built to a shop's gauge table so the bends, reliefs and flat pattern are the
+  shop's own. sm.gauge('scs-304', 0.060) is SendCutSend 304 stainless at .060 in (radius, bend deduction, min flange,
+  max bend length, 30 x 44 in flat). sm.part(name, gauge, {hardware, round: 3}) then, in mm, outside sizes:
+    .base(U, V)  the base rectangle, u along x, v along y of its own frame
+    .flange('base.r', 25, {from, to, reverse, angle, inset})  a flange that high off edge b (v 0), t (v V), l (u 0) or r (u U), folded to the
+      inside at 90° (angle: 45 leans it in as a chamfer; two chamfers meeting at a corner are mitred); flanges stack: 'base.r.t' is the
+      tip of that flange, 'base.r.l' / '.r' its sides (a flange's b is its bend);
+      reverse: true folds it the other way (Z bends), its height from the parent's inside face, and it may not meet another at a corner
+      inset: the bend line that far in from the edge, on the straight side of a notch you cut away beyond it (a return along a cut edge); never closes a corner, so hold it off the notch's corners with from / to
+    .cut('base', sm.rect(u0, v0, u1, v1, r), sm.circle(u, v, r), sm.slot(u0, v0, u1, v1, r), sm.poly(pts))  holes, in that panel's coordinates
+    .window('base', [u0, v0, u1, v1], depth)  an opening whose four edges fold in as mitred flaps
+    .at('base.b', [x, y, z], frame)  -> [u, v]: a point in the frame make() will get, in that panel's coordinates
+    .pem('base.b', 'SP-M5-0', [u, v], {face: 'in'|'out'})  PEM hardware the shop presses in (sm.hardware lists the SKUs:
+      SP nuts, SO4 standoffs, FH4 flush studs, metric); face: the side its body stands out of. Checked against the catalog's
+      sheet range, K / N (hole centre to any cut edge or bend allowance area) and M (same SKU spacing); fused into the solid
+    .countersink('base', 'M4', [u, v], {face})  a 90° metric countersink (draws the minor hole); SCS does these only in
+      aluminium and plastics .125 to .750 in, depth under 60% of the sheet, parts 1 x 4 to 14 x 46 in
+  sm.gauge('scs-5052', 0.187) is SendCutSend 5052 aluminium, flat parts only (no bend table yet).
+    .make({origin, u, v, n})  folds it into a solid placed on that right handed frame (n the inside), checks the shop's
+      rules (recorded like assert.*, a miss fails the cell) and keeps its flat for cadgang_cells_export format 'dxf'
+  Where two flanges meet at a corner they close to the shop's gap (.015 in) with a round relief; a flange that stops
+  mid edge gets a round ended relief slot; free outline corners are rounded by 'round'. A part made twice under one
+  name counts as qty 2 in the export; the export lists each part's hardware by SKU. 90° bends only.`,
+  softgoods: `soft — softgoods the way CLO works a garment: pieces cut flat from fabric, sewn edge to edge, pinned to hardware and
+  draped onto a body under gravity; each relaxed piece comes back as an exact B-spline face trimmed to its outline,
+  the compound named per piece, and each piece's cutting pattern joins the DXF export (stitch line on STITCH, outline plus
+  seam allowance on CUT, a tick across the allowance at each seam end on NOTCH, the grain line on GRAIN, and a label
+  'name  cut N  fabric  W x H mm  allowance a' on TEXT). THE PATTERN IS THE DELIVERABLE: the sewer cuts from the DXF,
+  so get names, quantities, allowances, notches and lengths right first; the drape is a rough picture of how the pieces
+  sit (it settles to the rest shape; it is not an animation). mm throughout.
+  soft.fabric('cordura-500d' | 'nylon-210d' | 'spacer-mesh' | 'eva-10mm' | {weight/arealDensity g/m², thickness mm, stretch/shear/bend 0..1, friction, damping 0..1, maxStretch %, tensile:{warp,weft} N/mm, shearRigidity N/mm, rigidity N·mm | {warp,weft}})
+    tensile and shearRigidity are measured extensional stiffnesses solved as XPBD compliance (stable across solver iteration counts); rigidity is a MEASURED bending stiffness and replaces the bend factor: the fabric's weight in N/mm² times its bending length cubed (the
+    bending length is half the overhang at which a strip droops 41.5°, ASTM D1388). A cantilever of it then droops what a beam does, so a
+    panel holds or loses its shape as the real cloth would. Without it bend is a solver factor and the shape is only a picture.
+  soft.avatar({chest: 1000, waist: 860, hip: 980, torso: 480, shoulders: 400, neck: 390, head: 230, arm: 300})  a mannequin to
+    drape on (torso, neck, head, arms at the sides): circumferences and lengths, standing up z, hip at z 0, front toward +y,
+    centred on x; translate it to where the wearer stands against the frame. A strap over the shoulder passes between
+    the neck and the shoulder ball, about x = ±100 for 400 mm shoulders
+  const g = soft.garment('harness') then
+    g.piece(name, [[u, v], ...], fabric, {grid: 10, allowance: 10, pattern: name, grain: 0})  a closed outline in its own flat mm (u right, v up); grid
+      is the solver's node spacing (finer is slower; 10 for straps, 15 to 20 for panels), allowance the seam allowance in the pattern,
+      pattern a name shared by identical pieces (one DXF, cut N; a left and a right strap are one 'strap'), grain degrees off flat v
+      .place(origin, u, v)  where the flat piece starts in 3D before it drapes: its (0, 0) at origin, u and v along those directions
+      .along([[x, y, z], ...], {u, at})  or start it bent along a path: flat v runs along the path, flat u = at (default the
+        middle) lies on it, u runs across along u. The right start for a strap: anchor, up the back, over the shoulder, down
+      .pin([u, v], [x, y, z])  tack a pattern point to a world point (a bar tack, a rivet, a strap end on its frame anchor);
+        pins hold the piece inextensible from there, so a strap between two pins hangs as it would
+      .edge(i, j = i + 1)  the outline from point i to point j, for seams
+    g.weight(name, [x, y, z], grams, {at, x, y})  a rigid block the cloth carries (a laptop in its sleeve, a bottle in a pocket), starting
+      centred at 'at' with its sides along x and y: it falls with gravity, rests on the cloth and the body, and sinks until the cloth under
+      it is taut (taut cloth holds any weight; bending holds only what its rigidity can). After make() it has at, axes, moved (mm), tilt
+      (deg) and turn {deg, axis} about start: draw the thing with brep.rotate(block, w.turn.deg, w.turn.axis, w.start), then translate by at - start
+    g.seam(a.edge(1), b.edge(3), {flip: false, ease: 0.03})  sew two edges start to start (flip runs the second backwards);
+      their lengths must match within ease, recorded like assert.*
+    g.make({body, gravity: [0, 0, -1], g: 9810, steps, dt, iterations, clearance: 0.5})  -> the garment as faces; body is the
+      shape it must not pass through (the frame unioned with the avatar, or null to hang free). Records, like assert.* but
+      without failing the cell: each seam's length match and the gap it left, each piece's worst stretch against its fabric's
+      maxStretch (the solver itself leaves 1 to 4%, so read anything under 5% as flat), how far it settled, and the closest
+      the cloth's surface comes to the body (ok when not inside it; the solver aims for the clearance asked and lands within a few tenths). g.timing then has {total ms, steps, nodes}.
+  Pieces are faces, not solids: bbox, distance, area and STEP/STL export work; volume, mass and booleans do not. Start pieces
+  near where they end up (a shoulder strap laid over the shoulder, not on the floor) — the drape is a relaxation, so a
+  piece started far away or inside the body ends up somewhere strange. Set selfCollision:true for thickness-aware layer separation (slower). Darts and pleats are authored in the persistent softgoods document.`,
+};
+
 const CELL_API = `A cell program is ES-module source with exactly two exports:
 
   export const params = { w: 60, d: 40, h: 24, r: 3 };
@@ -35,7 +101,8 @@ ARGUMENTS
            Declare what you need with selections: {"lip": "edge"} and the cell parks until someone clicks
            (cadgang_cells_await_pick). Use this only when the reference genuinely needs a human; a written
            query is better whenever the geometry can describe itself.
-  brep, q, sk, sm, assert, topology  as below
+  brep, q, sk, assert, topology  as below
+  sm, soft  see MORE VOCABULARY
 
 brep — every operation is a pure function: shape in, new shape out. Nothing is mutated, so a cell is math all the way down.
   primitives: box(sx,sy,sz,{center}) — by DEFAULT centred in X and Y and sitting on z=0 (center:'xy'); center:'xyz' centres
@@ -168,69 +235,12 @@ assert — machine-checkable intent. Each one MEASURES, records the number in th
   watertight(shape) — the mesh that would be exported is closed. Judged on the tessellation, which is what ships.
   singleBody(shape) — the result is ONE connected solid, not a compound of parts that never met.
 
-sm — sheet metal bent from one flat sheet, built to a shop's gauge table so the bends, reliefs and flat pattern are the
-  shop's own. sm.gauge('scs-304', 0.060) is SendCutSend 304 stainless at .060 in (radius, bend deduction, min flange,
-  max bend length, 30 x 44 in flat). sm.part(name, gauge, {hardware, round: 3}) then, in mm, outside sizes:
-    .base(U, V)  the base rectangle, u along x, v along y of its own frame
-    .flange('base.r', 25, {from, to, reverse, angle, inset})  a flange that high off edge b (v 0), t (v V), l (u 0) or r (u U), folded to the
-      inside at 90° (angle: 45 leans it in as a chamfer; two chamfers meeting at a corner are mitred); flanges stack: 'base.r.t' is the
-      tip of that flange, 'base.r.l' / '.r' its sides (a flange's b is its bend);
-      reverse: true folds it the other way (Z bends), its height from the parent's inside face, and it may not meet another at a corner
-      inset: the bend line that far in from the edge, on the straight side of a notch you cut away beyond it (a return along a cut edge); never closes a corner, so hold it off the notch's corners with from / to
-    .cut('base', sm.rect(u0, v0, u1, v1, r), sm.circle(u, v, r), sm.slot(u0, v0, u1, v1, r), sm.poly(pts))  holes, in that panel's coordinates
-    .window('base', [u0, v0, u1, v1], depth)  an opening whose four edges fold in as mitred flaps
-    .at('base.b', [x, y, z], frame)  -> [u, v]: a point in the frame make() will get, in that panel's coordinates
-    .pem('base.b', 'SP-M5-0', [u, v], {face: 'in'|'out'})  PEM hardware the shop presses in (sm.hardware lists the SKUs:
-      SP nuts, SO4 standoffs, FH4 flush studs, metric); face: the side its body stands out of. Checked against the catalog's
-      sheet range, K / N (hole centre to any cut edge or bend allowance area) and M (same SKU spacing); fused into the solid
-    .countersink('base', 'M4', [u, v], {face})  a 90° metric countersink (draws the minor hole); SCS does these only in
-      aluminium and plastics .125 to .750 in, depth under 60% of the sheet, parts 1 x 4 to 14 x 46 in
-  sm.gauge('scs-5052', 0.187) is SendCutSend 5052 aluminium, flat parts only (no bend table yet).
-    .make({origin, u, v, n})  folds it into a solid placed on that right handed frame (n the inside), checks the shop's
-      rules (recorded like assert.*, a miss fails the cell) and keeps its flat for cadgang_cells_export format 'dxf'
-  Where two flanges meet at a corner they close to the shop's gap (.015 in) with a round relief; a flange that stops
-  mid edge gets a round ended relief slot; free outline corners are rounded by 'round'. A part made twice under one
-  name counts as qty 2 in the export; the export lists each part's hardware by SKU. 90° bends only.
-
-soft — softgoods the way CLO works a garment: pieces cut flat from fabric, sewn edge to edge, pinned to hardware and
-  draped onto a body under gravity; each relaxed piece comes back as an exact B-spline face trimmed to its outline,
-  the compound named per piece, and each piece's cutting pattern joins the DXF export (stitch line on STITCH, outline plus
-  seam allowance on CUT, a tick across the allowance at each seam end on NOTCH, the grain line on GRAIN, and a label
-  'name  cut N  fabric  W x H mm  allowance a' on TEXT). THE PATTERN IS THE DELIVERABLE: the sewer cuts from the DXF,
-  so get names, quantities, allowances, notches and lengths right first; the drape is a rough picture of how the pieces
-  sit (it settles to the rest shape; it is not an animation). mm throughout.
-  soft.fabric('cordura-500d' | 'nylon-210d' | 'spacer-mesh' | 'eva-10mm' | {weight/arealDensity g/m², thickness mm, stretch/shear/bend 0..1, friction, damping 0..1, maxStretch %, tensile:{warp,weft} N/mm, shearRigidity N/mm, rigidity N·mm | {warp,weft}})
-    tensile and shearRigidity are measured extensional stiffnesses solved as XPBD compliance (stable across solver iteration counts); rigidity is a MEASURED bending stiffness and replaces the bend factor: the fabric's weight in N/mm² times its bending length cubed (the
-    bending length is half the overhang at which a strip droops 41.5°, ASTM D1388). A cantilever of it then droops what a beam does, so a
-    panel holds or loses its shape as the real cloth would. Without it bend is a solver factor and the shape is only a picture.
-  soft.avatar({chest: 1000, waist: 860, hip: 980, torso: 480, shoulders: 400, neck: 390, head: 230, arm: 300})  a mannequin to
-    drape on (torso, neck, head, arms at the sides): circumferences and lengths, standing up z, hip at z 0, front toward +y,
-    centred on x; translate it to where the wearer stands against the frame. A strap over the shoulder passes between
-    the neck and the shoulder ball, about x = ±100 for 400 mm shoulders
-  const g = soft.garment('harness') then
-    g.piece(name, [[u, v], ...], fabric, {grid: 10, allowance: 10, pattern: name, grain: 0})  a closed outline in its own flat mm (u right, v up); grid
-      is the solver's node spacing (finer is slower; 10 for straps, 15 to 20 for panels), allowance the seam allowance in the pattern,
-      pattern a name shared by identical pieces (one DXF, cut N; a left and a right strap are one 'strap'), grain degrees off flat v
-      .place(origin, u, v)  where the flat piece starts in 3D before it drapes: its (0, 0) at origin, u and v along those directions
-      .along([[x, y, z], ...], {u, at})  or start it bent along a path: flat v runs along the path, flat u = at (default the
-        middle) lies on it, u runs across along u. The right start for a strap: anchor, up the back, over the shoulder, down
-      .pin([u, v], [x, y, z])  tack a pattern point to a world point (a bar tack, a rivet, a strap end on its frame anchor);
-        pins hold the piece inextensible from there, so a strap between two pins hangs as it would
-      .edge(i, j = i + 1)  the outline from point i to point j, for seams
-    g.weight(name, [x, y, z], grams, {at, x, y})  a rigid block the cloth carries (a laptop in its sleeve, a bottle in a pocket), starting
-      centred at 'at' with its sides along x and y: it falls with gravity, rests on the cloth and the body, and sinks until the cloth under
-      it is taut (taut cloth holds any weight; bending holds only what its rigidity can). After make() it has at, axes, moved (mm), tilt
-      (deg) and turn {deg, axis} about start: draw the thing with brep.rotate(block, w.turn.deg, w.turn.axis, w.start), then translate by at - start
-    g.seam(a.edge(1), b.edge(3), {flip: false, ease: 0.03})  sew two edges start to start (flip runs the second backwards);
-      their lengths must match within ease, recorded like assert.*
-    g.make({body, gravity: [0, 0, -1], g: 9810, steps, dt, iterations, clearance: 0.5})  -> the garment as faces; body is the
-      shape it must not pass through (the frame unioned with the avatar, or null to hang free). Records, like assert.* but
-      without failing the cell: each seam's length match and the gap it left, each piece's worst stretch against its fabric's
-      maxStretch (the solver itself leaves 1 to 4%, so read anything under 5% as flat), how far it settled, and the closest
-      the cloth's surface comes to the body (ok when not inside it; the solver aims for the clearance asked and lands within a few tenths). g.timing then has {total ms, steps, nodes}.
-  Pieces are faces, not solids: bbox, distance, area and STEP/STL export work; volume, mass and booleans do not. Start pieces
-  near where they end up (a shoulder strap laid over the shoulder, not on the floor) — the drape is a relaxation, so a
-  piece started far away or inside the body ends up somewhere strange. Set selfCollision:true for thickness-aware layer separation (slower). Darts and pleats are authored in the persistent softgoods document.
+MORE VOCABULARY — two more arguments a cell can take, each with its own reference. Read it with cadgang_reference {topic}
+BEFORE writing code that uses one: that is one call, and a guessed signature costs more turns than that.
+  sm    topic 'sheetmetal'  a part bent from one flat sheet to a shop's gauge table (SendCutSend): base, flanges, cuts,
+                            PEM hardware, countersinks, the shop's rules checked, and its flat pattern for the DXF export
+  soft  topic 'softgoods'   garments and bags as cell code: pieces cut flat from fabric, sewn edge to edge, pinned to
+                            hardware and draped on a body under gravity
 
 ASSERTION CELLS — add a cell with kind: 'assert' and its program states claims instead of building geometry.
   export default ({ assert, input }) => { assert.minWall(input, 1.5); assert.watertight(input); };
@@ -257,6 +267,39 @@ turns the user sits through. To change existing code send 'edits' (find-and-repl
   5. (the answer already says whether every cell is 'ok' and 'assertionsPass' is true)
   6. cadgang_cells_render only for another angle
   7. add an assertion cell for what the prompt promised, so the next parameter change re-checks it`;
+
+/**
+ * What cadgang_cells_add's description carries. Claude Code cuts an MCP tool description short (near 4,000 characters
+ * when the tools are loaded up front, as cadgang_cells_ask loads them; near 16,000 through tool search), and for
+ * months that cut fell in the middle of CELL_API: no session ever saw the queries' filters, assert, or the authoring
+ * loop. So the description is this card, sized to arrive whole, and the reference is one cadgang_reference call.
+ * test/mcp-module.test.js holds every description under the cut.
+ */
+const CELL_CARD = `A cell program is ES-module source with exactly two exports. Millimetres.
+
+  export const params = { w: 60, d: 40, h: 24, r: 3 };
+  export default ({ p, brep, q, sk, assert, input, inputs }) => {
+    let s = brep.box(p.w, p.d, p.h);
+    s = brep.fillet(s, q.edges(s).linear().along('z').expect(4), p.r);
+    return brep.shell(s, q.faces(s).planar().facing('+z').expect(1), 2);
+  };
+
+Hoist every number a human might turn into params. The program MUST return a solid. input is the previous cell's solid; inputs.<id> is a cell named in refs; a program that mentions neither starts a new part.
+
+THE EVERYDAY CARD. brep ops are pure: shape in, new shape out.
+  box(sx,sy,sz,{center}) is centred in x and y and sits on z=0 (center:'xyz' centres it fully, '' puts a corner at the origin); cylinder(r,h,{center}) likewise, about z; cone(r1,r2,h); sphere(r); torus(R,r)
+  union / subtract / intersect(base, ...tools); compound(...shapes) keeps separate bodies; name(shape, 'lid, aluminum')
+  hole(shape, [x,y,z], diameter, {depth (omit = through), direction=[0,0,-1], counterbore:{diameter,depth}, countersink:{diameter,angle:90}}) drills from the point along direction: put the point ON the face it enters (the top face, for the default)
+  fillet(shape, edgeQuery, r); chamfer(shape, edgeQuery, d); shell(shape, faceQuery, t) hollows inward and opens the queried faces
+  translate(shape,[x,y,z]); rotate(shape, deg, axis=[0,0,1], origin); mirror(shape,'XY'|'XZ'|'YZ', origin, {keep:true})
+  linearPattern(shape,[dx,dy,dz],count); circularPattern(shape,count,{axis,origin,angle:360}): the copies come back FUSED, so pattern a tool and then subtract it
+  extrude(sketch, distance); revolve(sketch, axis=[0,0,1]). A sketch: const s = sk.sketch().on('XY'|'XZ'|'YZ', offset); then, as separate statements (they return indices, not the sketch, so do not chain them), s.rectangle(x1,y1,x2,y2), s.polygon(cx,cy,sides,r) with r to the corners, s.slot(x1,y1,x2,y2,r), s.circle(s.point(x,y), r). Loops must close; a loop inside a loop is a hole.
+  volume(shape); bbox(shape) -> {min,max,size}; console.log(...) lands in the cell's logs
+  q.edges(s) / q.faces(s), then filters: linear() circular() planar() cylindrical(); along('z'); facing('+z'); ofRadius(v) ofLength(v); near([x,y,z], dist); atExtreme('+z'); noSeams() (a hole's wall has a straight seam edge that linear().along('z') counts). ALWAYS end a query with .expect(n): a wrong count then fails loudly instead of building another part.
+
+EVERYTHING ELSE is in cadgang_reference {topic: 'cells'}: loft, sweep, pipe, thread, rib, draft, split, pushPull, offset, variable fillets, construction planes, paths, sketch lines, arcs and constraints, dimensions that follow params, sketches the user draws, every q filter, assert.* and assertion cells, importStep, sel (the user's picks), and the caveats of the ops above. Read it once before writing anything this card does not spell out: that is one call, and a guessed signature costs more turns than that. Sheet metal (sm) is topic 'sheetmetal', softgoods (soft) is topic 'softgoods'.
+
+ONE CALL PER STEP. cadgang_cells_add, _update and _compile answer with the evaluation (broken cells, logs, volume, area, bbox) and, with look: true, a picture: do not follow them with cadgang_cells_evaluate or cadgang_cells_render. Fix or change a cell's code with cadgang_cells_compile {id, edits: [{old, new}]}, never the whole program again (cadgang_cells_update marks it hand-edited, and it then needs a compile anyway). The user watches the stack build, so give each feature or part they may want to steer its own cell.`;
 
 const CELL_STATUS = `Cell status: 'ok' (code matches prompt) | 'stale' (prompt edited past the code) | 'diverged' (code hand-edited past the prompt) | 'awaiting_pick' (needs a user selection). Evaluation failure is reported by cadgang_cells_evaluate, not stored on the cell — as is 'failed', which is an assertion cell whose claim missed, and 'skipped', an assertion cell not run because checks are off (the checks arg).`;
 
@@ -349,7 +392,23 @@ export function registerCellTools(server, { call, ok, fail, base, headers }) {
       r: z.number().optional(),
     })),
     constraints: z.array(z.object({ type: z.string() }).passthrough()),
-  }).describe('A stored sketch the user can drag: points, entities and constraints. Read it back with sk.saved().');
+  }).describe('A stored sketch the user can drag: points, entities and constraints. Read it back with sk.saved(). Omit it and the canvas starts empty for them to draw into, which is the right move when the profile is theirs to shape. Omit both this and sk.saved() when the program builds its own sketch with sk.sketch(): the usual case.');
+
+  server.registerTool(
+    'cadgang_reference',
+    {
+      title: 'Read a part of the cell API reference',
+      description: `The cell API reference. cadgang_cells_add's description carries only the everyday card; this is the rest. Read a topic once per session, before writing code that uses it.
+
+Topics:
+  - cells: every brep operation with its options and caveats, the q filters, sketches and constraints (sk), assert and assertion cells, the authoring loop
+  - sheetmetal: sm, parts bent from one flat sheet to a shop's gauge table
+  - softgoods: soft, garments and bags as cell code`,
+      inputSchema: { topic: z.enum(['cells', ...Object.keys(CELL_TOPICS)]) },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ topic }) => ({ content: [{ type: 'text', text: topic === 'cells' ? CELL_API : CELL_TOPICS[topic] }] })
+  );
 
   // Not offered to the Claude that cadgang_cells_ask itself starts (src/ask.js sets CADGANG_NO_ASK).
   if (!process.env.CADGANG_NO_ASK) server.registerTool(
@@ -399,23 +458,11 @@ ${CELL_STATUS}`,
     'cadgang_cells_add',
     {
       title: 'Add a cell to the cadgang cell stack',
-      description: `Append a cell: a natural-language prompt plus the geometry program it compiles to.
+      description: `Append a cell: a natural-language prompt plus the geometry program it compiles to. The prompt is the source of record and the code is a LOCKFILE: geometry never regenerates from a prompt on its own.
 
-The prompt is the source of record and the code is a LOCKFILE. Geometry never regenerates from a prompt on its own — that is what stops the same file becoming a different part between two openings.
+id is the part's name, which the user sees and later cells refer to. Name what it IS ('battery_lid', 'm3_boss_array', 'usb_c_cutout'), never 'cell_3', 'part', 'body' or 'box'.
 
-Args:
-  - id: the part's name, which the user sees and later cells refer to (letters, digits, underscore). Name what it IS, never what it is in general:
-    'battery_lid', 'm3_boss_array', 'usb_c_cutout', 'hinge_knuckle' — not 'cell_3', 'part', 'body', 'box', 'new_cell', 'shape2'
-  - prompt: what this cell is meant to do, in words
-  - code: the program (see below). May be omitted and compiled later.
-  - refs: cell ids this one consumes. Omit for the common case — the previous cell.
-  - params: overrides for the program's declared defaults
-  - selections: picks this cell needs from the user, e.g. {"lip": "edge"}; the cell parks in 'awaiting_pick' until resolved
-  - sketch: a stored 2D sketch for the user to draw on and drag, which the program reads with sk.saved(). Omit it and the canvas starts empty for them to draw into — which is the right move when the profile is theirs to shape. Omit both this and sk.saved() when the program builds its own sketch inline with sk.sketch(); that is the usual case.
-  - kind: 'model' (default, builds geometry) or 'assert' (states claims about the geometry and passes it through)
-  - at: insert position (default: end of the stack)
-
-${CELL_API}`,
+${CELL_CARD}`,
       inputSchema: {
         id: z.string().describe("The part's descriptive name, e.g. 'battery_lid' (never generic like 'cell_3' or 'part')"),
         prompt: z.string().optional().describe('What this cell does, in words'),
@@ -486,7 +533,7 @@ This is the only path back to status 'ok'. It is deliberately separate from cadg
 
 Params the new program still declares keep whatever value the user had dialled in; params it dropped are removed.
 
-${CELL_API}`,
+The everyday cell API is in cadgang_cells_add's description; cadgang_reference {topic: 'cells'} is the whole of it.`,
       inputSchema: {
         id: z.string().describe('Cell id'),
         code: z.string().optional().describe("The recompiled program, whole. For a small change send 'edits' instead."),

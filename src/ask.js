@@ -41,13 +41,17 @@ export async function ask(prompt, { cwd = process.cwd(), rest = [], out = () => 
   const child = spawn('claude', ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--allowedTools', 'mcp__cadgang', '--mcp-config', mcp, '--strict-mcp-config', ...rest],
     { cwd, env: { ...process.env, CADGANG_NO_ASK: '1', ENABLE_TOOL_SEARCH: 'false' }, stdio: ['ignore', 'pipe', 'ignore'] });
   const blocks = new Map();   // content block index → { json } for a cadgang cell call being written
-  let sentAt = 0, result = null;
+  let sentAt = 0, result = null, calls = 0, requests = 0, read = 0, wrote = 0;   // counted off the stream: a run can end in more than one result, and the last one's totals cover only its own part
   for await (const line of readline.createInterface({ input: child.stdout })) {
     let m; try { m = JSON.parse(line); } catch { continue; }
     if (m.type === 'result') { result = m; continue; }
     const ev = m.type === 'stream_event' ? m.event : null;
     if (!ev) continue;
+    const u = ev.type === 'message_start' ? ev.message?.usage : ev.type === 'message_delta' ? ev.usage : null;
+    if (ev.type === 'message_start') { requests++; read += (u?.input_tokens || 0) + (u?.cache_creation_input_tokens || 0) + (u?.cache_read_input_tokens || 0); }
+    if (ev.type === 'message_delta') wrote += u?.output_tokens || 0;
     if (ev.type === 'content_block_start' && ev.content_block?.type === 'tool_use') {
+      calls++;
       out(`\n· ${ev.content_block.name.replace(/^mcp__cadgang__cadgang_/, '')} `);
       if (/cadgang_cells_(add|update|compile)$/.test(ev.content_block.name)) blocks.set(ev.index, { json: '' });
     } else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
@@ -63,7 +67,8 @@ export async function ask(prompt, { cwd = process.cwd(), rest = [], out = () => 
   }
   if (!result) throw new Error('Claude ended without a result (is the claude command on PATH?)');
   if (result.is_error) throw new Error(result.result || 'Claude reported an error');
-  return { result: result.result, seconds: Math.round(result.duration_ms / 100) / 10, turns: result.num_turns };
+  // requests: model turns. in: every token the model read, cached or not (the tool descriptions are in it every turn).
+  return { result: result.result, seconds: Math.round(result.duration_ms / 100) / 10, turns: result.num_turns, calls, requests, in: read, out: wrote };
 }
 
 async function main() {
