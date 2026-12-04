@@ -124,7 +124,7 @@ function initialize(input) {
   const give = springs.length || gathered.length || creases.length ? Float64Array.from(inv) : inv; if (give !== inv) for (const c of constraints) if (c.kind === 'attachment' && !c.alpha) give[c.a] = 0;
   // Layers: a piece on a higher layer stays on the face side of every piece on a lower one. face is each triangle's winding in its flat pattern.
   const layerOf = pieces.map((p) => Number(arrangements.get(p.id)?.layer || 0)), layered = layerOf.some((l) => l !== layerOf[0]), face = layered ? Int8Array.from({ length: tris.length / 3 }, (_, t) => { const [a, b, c] = [0, 1, 2].map((k) => tris[t * 3 + k]); return (uvAll[b * 2] - uvAll[a * 2]) * (uvAll[c * 2 + 1] - uvAll[a * 2 + 1]) - (uvAll[b * 2 + 1] - uvAll[a * 2 + 1]) * (uvAll[c * 2] - uvAll[a * 2]) < 0 ? -1 : 1; }) : null;
-  state = { input, pieces, x, prev, inv, radius, area, density, friction, bend, total, uvAll, pieceAt, tris: Int32Array.from(tris), cell: edgeCount ? edgeSum / edgeCount : 25, push: new Float64Array(total), contact: new Float64Array(total), substeps: substepsFor(stuffed), reach: radius.reduce((m, r) => Math.max(m, r), 0) + 1, materialAt, constraints, springs, gathered, creases, give, pulled: new Float64Array(springs.length ? total * 3 : 0), pulls: [...new Set(springs.flatMap((c) => [c.a, c.b]))], frozen, stuffed, layerOf, face, excluded, velocities: new Float64Array(total * 3), pressure: new Float32Array(total), running: false, step: 0, collision: input.collisionBody ? 'avatar+self' : 'self', pressureAvailable: !!input.collisionBody };
+  state = { input, pieces, x, prev, inv, radius, area, density, friction, bend, total, uvAll, pieceAt, tris: Int32Array.from(tris), cell: edgeCount ? edgeSum / edgeCount : 25, push: new Float64Array(total), contact: new Float64Array(total), substeps: substepsFor(stuffed), live: !!input.live, reach: radius.reduce((m, r) => Math.max(m, r), 0) + 1, materialAt, constraints, springs, gathered, creases, give, pulled: new Float64Array(springs.length ? total * 3 : 0), pulls: [...new Set(springs.flatMap((c) => [c.a, c.b]))], frozen, stuffed, layerOf, face, excluded, velocities: new Float64Array(total * 3), pressure: new Float32Array(total), running: false, step: 0, collision: input.collisionBody ? 'avatar+self' : 'self', pressureAvailable: !!input.collisionBody };
 }
 
 function project(c, dt) {
@@ -236,10 +236,12 @@ const fields = new WeakMap(), fieldOf = (s, reach) => { let f = fields.get(s); i
 // drag false: only put the cloth back outside, after the layers moved it (friction has had this substep's slide already).
 function collideAvatar(drag = true) {
   const b = state.input.collisionBody; if (!b) return; const { x, prev, radius, push, friction } = state, floor = b.floor === false ? -Infinity : Number(b.floor ?? 0), out = [0, 0, 0], shapes = b.shapes || [], field = shapes.map((s) => (s.type === 'mesh' ? fieldOf(s, state.reach + Number(s.clearance ?? 0)) : null));
+  // The box no vertex outside of can touch an ellipsoid or a capsule: most of the cloth is far from most of the body, and skips it.
+  const box = shapes.map((s) => (s.type === 'mesh' ? null : s.type === 'ellipsoid' ? [0, 1, 2].flatMap((k) => [s.c[k] - s.r[k] - state.reach, s.c[k] + s.r[k] + state.reach]) : [0, 1, 2].flatMap((k) => [Math.min(s.a[k], s.b[k]) - s.r - state.reach, Math.max(s.a[k], s.b[k]) + s.r + state.reach])));
   for (let i = 0; i < state.inv.length; i++) {
     const p = [x[i * 3], x[i * 3 + 1], x[i * 3 + 2]]; let n = null, depth = 0, by = null, byDepth = 0;
     for (let k = 0; k < shapes.length; k++) {
-      const s = shapes[k];
+      const s = shapes[k], o = box[k]; if (o && (p[0] < o[0] || p[0] > o[1] || p[1] < o[2] || p[1] > o[3] || p[2] < o[4] || p[2] > o[5])) continue;
       if (field[k]) { const dist = radius[i] + Number(s.clearance ?? 0) - field[k].at(p[0], p[1], p[2], out); if (dist > depth) { depth = dist; n = [out[0], out[1], out[2]]; by = s; byDepth = dist; } continue; }
       if (s.type === 'ellipsoid') {
         const r = s.r.map((v) => v + radius[i]), d = [0, 1, 2].map((k) => (p[k] - s.c[k]) / r[k]), q = Math.hypot(...d); if (q >= 1 || q < 1e-9) continue;
@@ -299,6 +301,7 @@ function tick() {
   for (let sub = 0; sub < n; sub++) {
     prev.set(x); push.fill(0); if (state.stuffed.length) inflate(dt);
     for (let i = 0; i < state.inv.length; i++) { const damp=1-Math.max(0,Math.min(1,Number(state.materialAt?.[i]?.damping??.005)))/n;v[i * 3] *= damp; v[i * 3 + 1] *= damp; v[i * 3 + 2] = (v[i * 3 + 2] - 9810 * dt) * damp; const speed = Math.hypot(v[i * 3], v[i * 3 + 1], v[i * 3 + 2]), cap = speed > MAX_SPEED ? MAX_SPEED / speed : 1; v[i * 3] *= cap; v[i * 3 + 1] *= cap; v[i * 3 + 2] *= cap; x[i * 3] += v[i * 3] * dt; x[i * 3 + 1] += v[i * 3 + 1] * dt; x[i * 3 + 2] += v[i * 3 + 2] * dt; }
+    if (state.grab) carry();
     if (state.frozen.length) hold();
     // Soft before stiff: the elastics pull, then the gathered cloth and the creases answer, and the list below ends with the pins and seams, which have the last word.
     if (state.springs.length) pull(dt); for (const c of state.gathered) band(c, dt); for (const c of state.creases) crease(c, dt);
@@ -308,7 +311,7 @@ function tick() {
     for (let i = 0; i < state.inv.length; i++) { v[i * 3] = (x[i * 3] - prev[i * 3]) / dt; v[i * 3 + 1] = (x[i * 3 + 1] - prev[i * 3 + 1]) / dt; v[i * 3 + 2] = (x[i * 3 + 2] - prev[i * 3 + 2]) / dt; contact[i] += state.density[i] * 1e-6 * push[i] / (dt * dt) / n; }
   }
   for (let i = 0; i < state.inv.length; i++) state.pressure[i] += 0.1 * (contact[i] - state.pressure[i]);
-  state.step++; state.ms = (state.ms ?? 0) + 0.1 * (performance.now() - began - (state.ms ?? 0)); if (state.step % 2 === 0 && typeof postMessage === 'function') send();
+  state.step++; state.ms = (state.ms ?? 0) + 0.1 * (performance.now() - began - (state.ms ?? 0)); if ((state.live || state.step % 2 === 0) && typeof postMessage === 'function') send();
 }
 /** The solver without a page: initialise, advance, return the frame. Tests and scripts call this. */
 export function simulate(input, steps = 0) { initialize(input); state.running = true; for (let i = 0; i < steps; i++) tick(); state.running = false; return snapshot(); }
@@ -316,6 +319,24 @@ export function simulate(input, steps = 0) { initialize(input); state.running = 
 /** A new body for the cloth already in hand: the avatar moving between poses (src/core/softgoods-drape.js drapeMotion). */
 export function setCollisionBody(body) { state.input = { ...state.input, collisionBody: body }; }
 export function advance(steps = 1) { state.running = true; for (let i = 0; i < steps; i++) tick(); state.running = false; return snapshot(); }
+// A hand on the cloth (the viewer's joint mode, web/softgrab.js): the vertices within `radius` mm of `at`, or the one nearest it,
+// go where the hand goes (dragTo) until it lets go. They weigh nothing to the constraints meanwhile, so the cloth follows them;
+// the body still pushes them out. input.live posts every step's frame, not every other: a live session shows each one.
+export function grab(at, radius = 0) {
+  release(); const { x, inv } = state, d2 = (i) => (x[i * 3] - at[0]) ** 2 + (x[i * 3 + 1] - at[1]) ** 2 + (x[i * 3 + 2] - at[2]) ** 2, ids = []; let near = 0;
+  for (let i = 0; i < inv.length; i++) { const d = d2(i); if (d < d2(near)) near = i; if (d <= radius * radius) ids.push(i); }
+  if (!ids.length) ids.push(near);
+  state.grab = { ids, was: ids.map((i) => inv[i]), off: ids.map((i) => [0, 1, 2].map((k) => x[i * 3 + k] - at[k])), at: [...at], to: [...at] };
+  for (const i of ids) inv[i] = 0;
+}
+export function dragTo(to) { if (state?.grab) state.grab.to = [...to]; }
+export function release() { const g = state?.grab; if (!g) return; g.ids.forEach((i, k) => { state.inv[i] = g.was[k]; }); state.grab = null; }
+// The hand moves half a mesh edge a substep at most: a pointer that jumps does not fold the cloth through itself.
+function carry() {
+  const g = state.grab, d = sub3(g.to, g.at), l = Math.hypot(...d), s = l > state.cell / 2 ? state.cell / 2 / l : 1;
+  for (let k = 0; k < 3; k++) g.at[k] += d[k] * s;
+  g.ids.forEach((i, n) => { for (let k = 0; k < 3; k++) state.x[i * 3 + k] = g.at[k] + g.off[n][k]; });
+}
 function send() { const m = snapshot(); postMessage(m, [m.positions.buffer, m.strain.buffer, m.pressure.buffer]); }
 function snapshot() {
   const positions = Float32Array.from(state.x), strain = new Float32Array(state.inv.length), pressure = Float32Array.from(state.pressure), count = new Uint16Array(state.inv.length);
@@ -330,4 +351,4 @@ function snapshot() {
   for (let i = 0; i < strain.length; i++) { strain[i] = count[i] ? strain[i] / count[i] : 0; minStrain = Math.min(minStrain, strain[i]); maxStrain = Math.max(maxStrain, strain[i]); maxPressure=Math.max(maxPressure,pressure[i]); }
   return { type: 'frame', step: state.step, ms: state.ms ?? 0, body: (state.input.collisionBody?.shapes || []).map((s) => (s.type === 'mesh' ? { type: s.type, name: s.name, id: s.id } : s)), collision: state.collision, diagnostics: { strain: { unit: 'ratio', min: minStrain, max: maxStrain }, pressure: { available: state.pressureAvailable, unit: 'Pa', min: 0, max: maxPressure, reason: state.pressureAvailable ? null : 'No collision body is present in this preview' } }, ...(state.stuffed.length ? { stuffing: state.stuffed.map((g) => ({ id: g.id, volume: g.volume / 1e6, pressure: g.now })) } : {}), positions, strain, pressure, pieces: state.pieces.map((p) => ({ id: p.id, off: p.off, count: p.uv.length / 2, triangles: p.triangles })) };
 }
-globalThis.onmessage = (e) => { const m = e.data; if (m.type === 'init') { initialize(m.input); send(); } else if (m.type === 'run') { state.running = true; clearInterval(timer); timer = setInterval(tick, 1000 / 60); } else if (m.type === 'pause') state.running = false; else if (m.type === 'reset') { initialize(state.input); send(); } };
+globalThis.onmessage = (e) => { const m = e.data; if (m.type === 'init') { initialize(m.input); send(); } else if (m.type === 'run') { state.running = true; clearInterval(timer); timer = setInterval(tick, 1000 / 60); } else if (m.type === 'pause') state.running = false; else if (m.type === 'reset') { initialize(state.input); send(); } else if (m.type === 'grab') grab(m.at, m.radius); else if (m.type === 'drag') dragTo(m.to); else if (m.type === 'release') release(); };

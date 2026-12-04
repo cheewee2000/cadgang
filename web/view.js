@@ -37,6 +37,7 @@ import { createScaleRef } from './scaleref.js';
 import { createTriad } from './triad.js';
 import { createPlanes } from './planes.js';
 import { turnAbout as turnOrbit, yawPitchOf, offsetOf } from './orbitmath.js';
+import { createSoftGrab } from './softgrab.js';
 
 const $ = (s) => document.querySelector(s);
 const ui = { edges: true, wire: false, grid: true, ruler: false, units: 'mm', look: 'shaded', ortho: false, flat: false, color: false, mode: 'explode' };   // mode: what a drag and the right-click menu do to a part: 'explode' slides it out, 'joint' moves it on its joint // flat: a 2D drawing is open
@@ -176,7 +177,29 @@ let states = [];   // see STATES: saved positions of every part, recalled by nam
 let sources = [];   // what each open file loaded as: [{name, cad, buffer}] (CAD tessellated), for Share to web and project files
 let lights = [];   // a glTF's lamps (KHR_lights_punctual), file frame: {pos, dir, color, cos: [outer, inner]}, for the Metal render
 
+// CLOTH: a softgoods drape's pieces, pressed on and dragged in joint mode, are pulled by the hand and fall back into their
+// drape (web/softgrab.js runs the cloth solver on the open design). The session lasts while the file and its turn do.
+let soft = null;
+function endSoft() { soft?.dispose(); soft = null; }
+function pullCloth(e, c) {
+  if (!c.on && Math.hypot(e.clientX - drag.downX, e.clientY - drag.downY) < 4) return;   // a click selects, as on any part
+  const local = (p) => p.clone().applyMatrix4(c.body.matrixWorld.clone().invert());
+  if (!c.on) {
+    c.on = true;
+    // the solver's frame (mm, z up, the body facing -y) is the glTF's (x, z, -y), then the file's turn
+    soft ??= createSoftGrab({ bodies: new Map(model.children.filter((m) => m.userData.soft).map((m) => [m.userData.name, m])), mmPerUnit: c.body.userData.soft, say,
+      toFile: new THREE.Matrix4().makeRotationFromQuaternion(rot).multiply(new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1)),
+      adopt: (m) => { if (m.userData.edges) { edges.remove(m.userData.edges); m.userData.edges.geometry.dispose(); m.userData.edges = null; } if (m.userData.sil?.line) { m.remove(m.userData.sil.line); m.userData.sil.line.geometry.dispose(); } delete m.userData.sil; } });
+    soft.ready.catch(() => { soft = null; });
+    soft.grab(local(c.point));
+  }
+  const r = renderer.domElement.getBoundingClientRect(), to = new THREE.Vector3();
+  raycaster.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+  if (raycaster.ray.intersectPlane(c.plane, to)) soft.drag(local(to));   // the hand moves in the screen's plane through where it took hold
+}
+
 function clearModel() {
+  endSoft();
   for (const g of [model, edges]) {
     for (const o of g.children) { o.geometry?.dispose(); o.userData.sil?.line?.geometry.dispose(); if (o.material !== edgeMaterial) for (const x of [].concat(o.material ?? [])) x.dispose?.(); }
     g.clear();
@@ -269,7 +292,7 @@ function rightSideOut(geo) {
   if (nr && agree < 0) for (let i = 0; i < nr.count; i++) nr.setXYZ(i, -nr.getX(i), -nr.getY(i), -nr.getZ(i));
 }
 
-function addMesh(geo, { edgeLines, faces, flat = false, name = '', file = '', path = [], color = null, pbr = null, groups = null, material = '', opacity = 1, map = null, clear = null, glow = 0 } = {}) {
+function addMesh(geo, { edgeLines, faces, flat = false, name = '', file = '', path = [], color = null, pbr = null, groups = null, material = '', opacity = 1, map = null, clear = null, glow = 0, soft = 0 } = {}) {
   rightSideOut(geo);
   if (!geo.getAttribute('normal')) geo.computeVertexNormals();
   const m = new THREE.Mesh(geo);
@@ -286,6 +309,7 @@ function addMesh(geo, { edgeLines, faces, flat = false, name = '', file = '', pa
   m.userData.map = map;             // the file's image texture, drawn on every solid look
   m.userData.clear = clear;         // the file's transmission and IOR (a clear part): MATERIALS and RENDER show it
   m.userData.glow = glow;           // and how much it lights itself (RENDER)
+  m.userData.soft = soft;           // cloth of a softgoods drape (its texture scale, mm a unit): joint mode pulls it (web/softgrab.js)
   m.userData.tint = tints[file]?.[m.userData.name] ?? null;   // the user's colour for it, kept from last time
   for (const [i, g] of (groups ?? []).entries()) { g.tint = tints[file]?.[`${m.userData.name}#${i}`] ?? null; g.finish = finishes[file]?.[`${m.userData.name}#${i}`] ?? null; }   // and for each of its finishes
   m.userData.finish = finishes[file]?.[m.userData.name] ?? null;   // and the finish
@@ -1389,6 +1413,7 @@ const rot = new THREE.Quaternion();   // the file's frame → what is on screen
 const rotArr = () => rot.toArray().map((v) => +v.toFixed(6));
 /** Put the geometry (and the solver's offsets) at turn `q`; returns the delta applied. */
 function bakeRot(q) {
+  endSoft();   // the cloth session maps the solver to the old turn: the next pull starts one from the cloth as it lies
   const d = q.clone().multiply(rot.clone().invert());
   const M = new THREE.Matrix4().makeRotationFromQuaternion(d);
   for (const m of model.children) {
@@ -1683,7 +1708,8 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   else if (e.button === 0 && !e.shiftKey && !measure.on && e.pointerType !== 'touch') {
     const hit = model.children.length > 1 ? partAt(e) : null;   // one body is not an assembly: a drag on it orbits, but it still hovers, selects and takes the right-click menu
     const j = ui.mode === 'joint' && hit && (e.metaKey ? jointOf(hit.body) : drivingJoint(hit.body));   // ⌘: the part's own joint offset, even on a rigid one
-    if (ui.mode === 'joint') { if (j && !(e.metaKey && j.type === 'ball')) drag.joint = { j, offset: e.metaKey, m: bodyOfKey(j.body), hit: hit.body, local: hit.point.clone().applyMatrix4(hit.body.matrixWorld.clone().invert()) }; }   // joint mode: a jointed part turns or slides on its joint, anything else orbits
+    if (ui.mode === 'joint' && !j && hit?.body.userData.soft) drag.cloth = { body: hit.body, point: hit.point.clone(), plane: new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()), hit.point) };   // cloth: the hand takes hold of it
+    else if (ui.mode === 'joint') { if (j && !(e.metaKey && j.type === 'ball')) drag.joint = { j, offset: e.metaKey, m: bodyOfKey(j.body), hit: hit.body, local: hit.point.clone().applyMatrix4(hit.body.matrixWorld.clone().invert()) }; }   // joint mode: a jointed part turns or slides on its joint, anything else orbits
     else if (hit && slide) {
       const v = explodeVec(hit.body), full = +$('#explode').value >= 100;
       // fully exploded, a part in a selection carries the others: each slides the same distance along its own axis
@@ -1703,7 +1729,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
       if (fracs.some((f) => f > 0.02)) drag.move = { m, bodies, plane, fracs, from: h.clone(), startEx: bodies.map((b) => b.userData.exTo?.clone() ?? new THREE.Vector3()) };
     }
   }
-  if (!drag.pan && !drag.sect && !drag.part && !drag.move && !drag.marquee && !drag.joint && !ui.flat) drag.pivot = hitAt(e);   // orbit about what was pressed on
+  if (!drag.pan && !drag.sect && !drag.part && !drag.move && !drag.marquee && !drag.joint && !drag.cloth && !ui.flat) drag.pivot = hitAt(e);   // orbit about what was pressed on
   renderer.domElement.setPointerCapture(e.pointerId);
 });
 renderer.domElement.addEventListener('pointermove', (e) => {
@@ -1772,6 +1798,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     return;
   }
   if (drag.joint) { driveJoint(drag.joint, dx, dy, e.altKey); return; }   // ⌘ was read at the press
+  if (drag.cloth) { pullCloth(e, drag.cloth); return; }
   if (drag.triad) { dragTriad(e, drag.triad); return; }
   if (drag.part) {
     const m = drag.part.m, max = maxTravel(m), S = stageCount();
@@ -1823,13 +1850,14 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   }
   if (e.button === 2 && still) showMenu(e.clientX, e.clientY, partAt(e)?.body);
   if (drag?.limit) renderJoints();   // the min/max fields take the dragged limit
+  if (drag?.cloth?.on) soft?.release();
   if (drag?.triad?.plane) planes.keep();   // the plane stays where the triad left it
   if (drag?.sect || drag?.part || drag?.joint || drag?.limit || drag?.move || drag?.triad) commit();
   drag = null;
   touches.delete(e.pointerId);
 });
 renderer.domElement.addEventListener('pointerleave', () => { hoverBody(null); litCaps(false); });
-renderer.domElement.addEventListener('pointercancel', (e) => { drag = null; touches.delete(e.pointerId); });
+renderer.domElement.addEventListener('pointercancel', (e) => { if (drag?.cloth?.on) soft?.release(); drag = null; touches.delete(e.pointerId); });
 renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 renderer.domElement.addEventListener('dblclick', (e) => { const h = limitAt(e); if (h) { h.j[h.which] = null; renderJoints(); applyExplode(); saveJoints(); commit(); } });   // a limit's handle, double-clicked: free again
 const raycaster = new THREE.Raycaster();
@@ -2545,7 +2573,10 @@ async function parseMesh(ext, buffer, name, beside = '') {   // beside: where a 
     lights.push({ pos, dir: at.clone().sub(pos).normalize(), color: o.color.clone().multiplyScalar(o.intensity),
       cos: o.isSpotLight ? [Math.cos(o.angle), Math.cos(o.angle * (1 - o.penumbra))] : [-2, -1] });
   });
-  return collectGeometries(gltf.scene, gltf.parser.associations);
+  const parts = collectGeometries(gltf.scene, gltf.parser.associations);
+  // A drape cadgang_softgoods_export wrote: its garment pieces are cloth, which joint mode can take hold of.
+  if (gltf.asset?.generator === 'CADgang softgoods') for (const p of parts) if (p.path[0] === 'garment') p.soft = gltf.parser.json.scenes?.[0]?.extras?.uv?.mmPerUnit || 1000;
+  return parts;
 }
 
 function parseCad(buffer, edges = true) {   // edges: false for a mesh that is only printed
