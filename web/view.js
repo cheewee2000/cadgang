@@ -188,6 +188,8 @@ function pullCloth(e, c) {
     c.on = true;
     // the solver's frame (mm, z up, the body facing -y) is the glTF's (x, z, -y), then the file's turn
     soft ??= createSoftGrab({ bodies: new Map(model.children.filter((m) => m.userData.soft).map((m) => [m.userData.name, m])), mmPerUnit: c.body.userData.soft, say,
+      file: subject.split('|').find((s) => s.includes('/') && s.split('/').pop() === c.body.userData.file) || '',
+      drop: (m) => { setBodyVisible(m, false); syncRows(); },
       toFile: new THREE.Matrix4().makeRotationFromQuaternion(rot).multiply(new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1)),
       adopt: (m) => { if (m.userData.edges) { edges.remove(m.userData.edges); m.userData.edges.geometry.dispose(); m.userData.edges = null; } if (m.userData.sil?.line) { m.remove(m.userData.sil.line); m.userData.sil.line.geometry.dispose(); } delete m.userData.sil; } });
     soft.ready.catch(() => { soft = null; });

@@ -19,3 +19,17 @@ test('cloth taken by a corner follows the hand and hangs from it, and falls when
   release(); f = advance(30);
   assert.ok(P(f, near)[2] < to[2] - 100, 'let go, the corner falls with the rest');
 });
+
+test('a drape on screen is simulated as the design in its own folder, whichever design is open', async () => {
+  const { default: express } = await import('express'), fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { SoftgoodsDocument } = await import('../src/core/softgoods-document.js'), { softgoodsRouter } = await import('../src/server/softgoods.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cadgang-grab-')), theirs = new SoftgoodsDocument(path.join(dir, 'cadgang', 'softgoods.json')); theirs.addRectangle({ id: 'theirs' });
+  const open = new SoftgoodsDocument(null); open.addRectangle({ id: 'open' });
+  const app = express(); app.use('/s', softgoodsRouter(open)); const server = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const ids = async (file) => (await (await fetch(`http://127.0.0.1:${server.address().port}/s/simulation-input?target=60`, { headers: file ? { 'X-Cadgang-File': encodeURIComponent(file) } : {} })).json()).meshes.map((m) => m.id);
+  try {
+    assert.deepEqual(await ids(path.join(dir, 'a drape & co.glb')), ['theirs']);
+    assert.deepEqual(await ids(path.join(os.tmpdir(), 'no design beside it.glb')), ['open']);
+    assert.deepEqual(await ids(), ['open']);
+  } finally { server.close(); server.closeAllConnections(); fs.rmSync(dir, { recursive: true }); }
+});
