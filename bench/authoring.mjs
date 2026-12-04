@@ -11,6 +11,9 @@
  * changing the tool descriptions in src/mcp: `in` is every token the model read (the descriptions are in there
  * each turn), so a shorter reference shows as a lower `in`, and one that lost something as a lower pass count.
  * A failed task carries its code: read it, that is where the fix is.
+ *
+ * The soft_ tasks write a softgoods design and not a part. They are read off the design's own check: the length
+ * of every seam, its trims and its measurements. A failed one carries the design.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -49,6 +52,20 @@ const TASKS = [
     volume: 1.524 * 25 * 67.5, size: [40, 25, 30], tol: 0.08 },
 ];
 
+const near = (a, b, tol) => Math.abs(a - b) <= tol;
+const sorted = (v) => [...v].sort((a, b) => a - b);
+// check: what GET /softgoods/check answers. Seam lengths in any order, mm.
+const seamsAre = (check, want) => check.ok && check.seams.length === want.length && sorted(check.seams.map((s) => s.lengthA)).every((v, i) => near(v, want[i], 0.5));
+TASKS.push(
+  { id: 'soft_tote', prompt: 'A flat tote bag body in 1000D nylon: a front and a back panel, each 400 mm wide and 450 mm tall, sewn to each other down both sides and along the bottom. The top stays open. No handles.',
+    soft: (check) => seamsAre(check, [400, 450, 450]) },
+  { id: 'soft_zip_pouch', prompt: 'A flat zip pouch in 500D nylon: a front and a back panel, each 220 mm wide and 140 mm tall, sewn to each other down both sides and along the bottom, with a #5 zipper closing the two top edges.',
+    soft: (check, d) => seamsAre(check, [140, 140, 220]) && d.trims?.length === 1 && d.trims[0].kind === 'zipper' && !!d.trims[0].mate },
+  // The one softgoods task whose vocabulary (constraints) is behind cadgang_reference.
+  { id: 'soft_measured', prompt: 'A placemat in waxed canvas: one 450 x 320 mm panel, cut once, with a 15 mm allowance on every edge, and a named measurement that holds its diagonal at 552.2 mm within 1 mm.',
+    soft: (check, d) => seamsAre(check, []) && check.constraints.length === 1 && near(check.constraints[0].measured, 552.18, 0.1) && Object.values(d.patterns[0].allowances || {}).filter((a) => a === 15).length === 4 },
+);
+
 const args = process.argv.slice(2);
 const at = args.indexOf('--model');
 const model = at < 0 ? null : args.splice(at, 2)[1];
@@ -69,8 +86,6 @@ for (let i = 0; ; i++) {
 }
 const { ask } = await import('../src/ask.js');
 
-const near = (a, b, tol) => Math.abs(a - b) <= tol;
-const sorted = (v) => [...v].sort((a, b) => a - b);
 const results = [];
 for (const t of tasks) {
   const cwd = path.join(tmp, t.id);
@@ -78,8 +93,15 @@ for (const t of tasks) {
   const api = (p) => fetch(`${process.env.CADGANG_URL}/api${p}`, { headers: { 'X-Cadgang-Project': cwd } }).then((r) => r.json());
   const r = { id: t.id, pass: false }, started = Date.now();
   try {
-    const a = await ask(`${t.prompt} Model it in cadgang as one body, then answer in one line.`, { cwd, rest: model ? ['--model', model] : [] });
+    const a = await ask(`${t.prompt} ${t.soft ? 'Write it as a cadgang softgoods design' : 'Model it in cadgang as one body'}, then answer in one line.`, { cwd, rest: model ? ['--model', model] : [] });
     Object.assign(r, { turns: a.requests, calls: a.calls, seconds: Math.round((Date.now() - started) / 100) / 10, in: a.in, out: a.out });
+    if (t.soft) {
+      const design = await api('/softgoods/document');
+      r.pass = !!t.soft(await api('/softgoods/check'), design);
+      if (!r.pass) r.design = design;
+      results.push(r); console.log(JSON.stringify(r));
+      continue;
+    }
     const m = (await api('/cells/evaluate?stopOnError=0')).measures;
     r.volume = m && +m.volume.toFixed(2);
     r.size = m && sorted(m.bbox.size).map((v) => +v.toFixed(3));

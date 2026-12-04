@@ -103,7 +103,7 @@ action:
 - autoNotch {seams?: [ids], fractions?: [0..1], every?: mm, ends?, depth?}: matched notches on both sides of every seam (or the named ones): at its ends, and at fractions (default the middle) or every so many mm of side a. The other side's notch is where the seam's flip, ease and correspondence put it. Running it again adds nothing.`;
 const xy = z.array(z.number()).length(2), place = z.union([z.string(), z.object({ segment: z.string(), at: z.number().min(0).max(1) })]), pointOrXY = z.union([z.string(), xy]);
 
-const TRIMS = `Trims and hardware on the softgoods design: one trim per call, placed by pattern, segment and point ids. All lengths mm. Every answer is the whole list, each trim with its derived geometry (lengthMm measured on the pattern, cutLengthMm to buy or cut, positions and mate positions in pattern mm, count per unit) and the check.
+const TRIM_HEAD = `Trims and hardware on the softgoods design: one trim per call, placed by pattern, segment and point ids. All lengths mm. Every answer is the whole list, each trim with its derived geometry (lengthMm measured on the pattern, cutLengthMm to buy or cut, positions and mate positions in pattern mm, count per unit) and the check.
 
 Kinds. At a spot: ${Object.keys(TRIM_KINDS).filter((k) => TRIM_KINDS[k].place === 'point').join(', ')}; any other kind (cord-lock, toggle, hook...) is hardware at a spot. Along a length: ${Object.keys(TRIM_KINDS).filter((k) => TRIM_KINDS[k].place === 'length').join(', ')}.
 
@@ -115,9 +115,8 @@ Placement, exactly one of:
 A point trim along an edge is a row: give count or pitch (and margin, one number or [start, end], for the first and last; without it a count is spread with half a pitch at each end) and inset for how far in from the edge.
 mate is the other half: for a row, the edge the buttonholes or sockets go on (they land at the same fractions; flip: true when the two edges are drawn in opposite directions, as with a seam); for one spot, another spot; for a zipper or hook-and-loop, the second edge. A zipper whose two sides differ in length fails the check.
 closed: a zipper, hook-and-loop, button or snap with a mate is closed in the cloth preview (the zipper as a seam between its two edges, each button or snap as a tack to its mate); closed: false leaves it open, a jacket worn unzipped. Any other trim with a mate closes only with closed: true. A closure that fails its check (a zipper whose sides differ) is left open in the preview.
-Trims follow cadgang_softgoods_edit: one on an edge that is cut (a dart, a pleat, a split) runs over both parts, and a piece cut in two takes its trims to the half they sit on. mirror and unfold do not copy trims: add the other hand's.
-
-spec holds what the thing is; all of it shows in the tech pack. Keys that change the result:
+Trims follow cadgang_softgoods_edit: one on an edge that is cut (a dart, a pleat, a split) runs over both parts, and a piece cut in two takes its trims to the half they sit on. mirror and unfold do not copy trims: add the other hand's.`;
+const TRIM_SPEC = `spec holds what the thing is; all of it shows in the tech pack. Keys that change the result:
 - button: diameter (required), thickness (3), buttonholeLength (diameter + thickness), buttonhole 'parallel' (default) or 'perpendicular' to the edge.
 - snap, rivet, eyelet, grommet: diameter. label: width, height.
 - zipper: chain ('#5'), tapeWidth (whole closed tape; typical widths are assumed for #3 25, #5 32, #8 38, #10 40), separating, sliders, lengths ([150, 180, 200...]: cutLengthMm snaps to the nearest and the check says how far off it is), allowance (least seam allowance on its edges; default three quarters of one tape side).
@@ -130,9 +129,32 @@ Sizes go in spec, not beside it. length (beside spec) overrides the derived cut 
 
 Exports. The pattern DXFs gain layers DRILL (a cross and a POINT at each button, snap, rivet, eyelet), TRIM (zipper tape and binding extents, webbing outlines and centre lines, buttonholes, labels) and TOPSTITCH (rows, bartacks); the 1:1 print and the marker draw them; the astm-style DXF puts drill POINTs on layer 13 and the rest on 8. The tech pack gains a trims schedule and a placement drawing per piece, and the bill of materials counts, lengths and costs. A design without trims exports exactly as before.`;
 
+// Claude Code cuts a tool description near 4,000 characters when the tools are loaded up front (see CELL_CARD in
+// cells.js), and the model never learns what fell off. So set, get and trim carry a card sized to arrive whole, and
+// cadgang_reference serves the whole text by topic.
+const DESIGN_CARD = `Prompt-first softgoods design: translate the user's description into manufacturing patterns, seams and a 3D arrangement, and write the complete design. The user reviews it draped in 3D and exports patterns and a tech pack. The 2D pattern is authoritative; simulation never changes it. All lengths are mm. This call replaces the whole design: to change one, read it first (cadgang_softgoods_get), and prefer cadgang_softgoods_edit (one mirror, split, dart or pleat) and cadgang_softgoods_trim (one zipper, button row or binding) to rewriting every point.
+
+THE EVERYDAY CARD
+Patterns. Every point, segment, pattern and seam has a stable descriptive id (front_hem, not s3). A pattern is {id, name, material, cut, points:[{id, x, y}], segments, contours:[[segment ids]], allowances:{segment id: mm}, notches:[{segment, at: 0..1}], grain:{angle: degrees from +x}}. A segment is {id, type:'line', a, b}, {id, type:'arc', a, b, c: the centre, counter-clockwise} or {id, type:'bezier', a, b, c1, c2}, all point ids. A contour is an ordered closed loop: each segment's b is the next segment's a. cut is how many to cut; mirror:true flips every second copy (cut 2, mirror: a left and a right). Design for manufacture: several simple panels with intentional seams, not one ornamental contour, with materials, cut quantities, allowances and notches named.
+
+Seams. {id, a:{pattern, segment}, b:{pattern, segment}, flip?, kind?, ease?}: ids, never array positions. flip:true pairs the start of one side with the end of the other, the usual case for two panels facing each other. A plain seam's two sides must be the same length within ease (a ratio, 0.03 = 3%); kind 'gather' or 'elastic' may differ on purpose.
+
+Materials. materials: {<id>: {preset, color:'#rrggbb', ...your own fields over the preset}}. Presets: ${Object.keys(FABRICS).join(', ')}. Their values are typical, NOT measured: put the supplier's or your measured figures over them before trusting a weight or a drape.
+
+3D. z is up, the body stands on z = 0 facing -y. Give avatar {size: ${Object.keys(SIZES).join('|')}, pose: ${Object.keys(POSES).join('|')}} (or height, chest and other measurements) and each pattern placement {region: front|back|left|right, anchor:'shoulder' to hang its top edge at the shoulder line, layer}: the pieces are stood round the body. A cover or bag for a product takes bodies and placement {body, side} instead. A piece with no placement is laid flat beside the others.
+
+Check. The answer carries check: both sides of every seam and every named measurement, at the base size and each graded one. Fix what it reports before cadgang_softgoods_export.
+
+EVERYTHING ELSE is in cadgang_reference {topic: 'softgoods-design'}; read it before using any of this. Seams on part of an edge or over several edges; constraints (measurements the design must hold), annotations (dart, pleat, fold_line), grades (the other sizes), colorways, artworks; a material's physical fields, texture, roll width and price; internal lines; seam kinds and stitch specs; the full avatar (measurements, joints, a sleeve or trouser leg wrapped round a limb); bodies (CAD solids the cloth collides with) and placing a piece on one; arrangement rows; elastic, tacks and pins, stuffing, creased folds, shrink, freeze and layers; the draped result (GLB, OBJ, fit report, measuring); pieces flattened off a hard part (cadgang_softgoods_flatten).`;
+const TRIM_CARD = `${TRIM_HEAD}
+
+spec holds what the thing is, and sizes go in spec, not beside it: a button needs diameter; a zipper takes chain ('#5') and lengths; a snap, rivet, eyelet or grommet diameter; binding finishedWidth; elastic width and ratio; webbing and hook-and-loop width. Every key per kind, the price and quantity fields and the layers the exports gain are in cadgang_reference {topic: 'softgoods-trims'}.`;
+/** The whole softgoods texts, served by cadgang_reference (registered in cells.js). */
+export const SOFTGOODS_TOPICS = { 'softgoods-design': GUIDE, 'softgoods-trims': `${TRIM_HEAD}\n\n${TRIM_SPEC}` };
+
 export function registerSoftgoodsTools(server, { call, ok, fail }) {
   server.registerTool('cadgang_softgoods_trim', {
-    title: 'Add, change, remove or list softgoods trims and hardware', description: TRIMS,
+    title: 'Add, change, remove or list softgoods trims and hardware', description: TRIM_CARD,
     inputSchema: {
       action: z.enum(['add', 'update', 'remove', 'list']),
       id: z.string().optional().describe('The trim to update or remove.'),
@@ -148,12 +170,12 @@ export function registerSoftgoodsTools(server, { call, ok, fail }) {
   });
 
   server.registerTool('cadgang_softgoods_get', {
-    title: 'Get the softgoods design', description: `${GUIDE}\n\nReturns the complete persistent design and its check.`, inputSchema: { fit: z.boolean().optional().describe('Also drape the design and return its fit report in check.fit (takes seconds)') },
+    title: 'Get the softgoods design', description: `Returns the complete persistent softgoods design and its check: both sides of every seam and every named measurement, at the base size and each graded one. fit: true also drapes it and adds the fit report (strain, contact pressure, ease). The design's format is in cadgang_softgoods_set's description, and the whole of it in cadgang_reference {topic: 'softgoods-design'}.`, inputSchema: { fit: z.boolean().optional().describe('Also drape the design and return its fit report in check.fit (takes seconds)') },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({ fit } = {}) => { try { return ok({ ...(await call('/softgoods/document')), check: await call(`/softgoods/check${fit ? '?fit=1' : ''}`) }); } catch (e) { return fail(e); } });
 
   server.registerTool('cadgang_softgoods_set', {
-    title: 'Set the prompt-authored softgoods design', description: `${GUIDE}\n\nReplace the complete design after translating the user's description into manufacturing patterns, seams, attachments and a 3D arrangement. Read the current design first when editing it.`,
+    title: 'Set the prompt-authored softgoods design', description: DESIGN_CARD,
     inputSchema: {
       materials: z.record(material).optional(),
       patterns: z.array(pattern),

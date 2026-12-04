@@ -11,7 +11,7 @@ import { resolveSeamCorrespondence } from '../src/core/softgoods-seams.js';
 import { arrangePatternsAroundAvatar, avatarBody } from '../src/core/softgoods-arrange.js';
 import { checkDesign } from '../src/core/softgoods-operations.js';
 import { softgoodsRouter } from '../src/server/softgoods.js';
-import { registerSoftgoodsTools } from '../src/mcp/softgoods.js';
+import { registerSoftgoodsTools, SOFTGOODS_TOPICS } from '../src/mcp/softgoods.js';
 import { simulate } from '../web/softgoods-worker.js';
 import { drapeDocument, simulationInput } from '../src/core/softgoods-drape.js';
 import { editSoftgoods } from '../src/core/softgoods-edit.js';
@@ -310,5 +310,5 @@ test('the new fields are validated with a reason, checked, and carried by the pr
   const body = sent[0][1].body; for (const key of ['elastics', 'stuffing', 'attachments', 'annotations']) assert.deepEqual(body[key], design[key], key);
   assert.deepEqual(body.seams[0].elastic, { ratio: 0.8, stiffness: 6 }); assert.deepEqual(body.patterns[1].shrink, { warp: 40, weft: 2 }); assert.equal(body.patterns[0].strengthen, 2);
   assert.throws(() => z.object(tools.cadgang_softgoods_set.spec.inputSchema).parse({ ...authored, elastics: [{ id: 'e', pattern: 'a', segment: 'a_top', ratio: 2 }] }));
-  for (const word of [/elastic \{ratio, stiffness\}/, /to:\{pattern, at:\[x,y\]\}/, /stuffing \[\{id, patterns/, /fold_line or pleat annotation creases/, /shrink \{warp, weft\}/, /freeze:true/, /strengthen/, /higher layer/]) assert.match(tools.cadgang_softgoods_set.spec.description, word);
+  for (const word of [/elastic \{ratio, stiffness\}/, /to:\{pattern, at:\[x,y\]\}/, /stuffing \[\{id, patterns/, /fold_line or pleat annotation creases/, /shrink \{warp, weft\}/, /freeze:true/, /strengthen/, /higher layer/]) assert.match(SOFTGOODS_TOPICS['softgoods-design'], word);
 });

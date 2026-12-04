@@ -17,10 +17,10 @@ test('the MCP cell tools module loads and describes the vocabulary', async () =>
 
 // Claude Code cuts a tool description near 4,000 characters when the tools are loaded up front (cadgang_cells_ask),
 // and the model never learns what fell off. Long reference text goes in cadgang_reference, not in a description.
-test('every cell tool description arrives whole', async () => {
-  const { registerCellTools } = await import('../src/mcp/cells.js');
-  const tools = [];
-  registerCellTools({ registerTool: (name, def) => tools.push([name, def.description.length]) }, {});
-  assert.ok(tools.length > 10);
+test('every cell and softgoods tool description arrives whole', async () => {
+  const { registerCellTools } = await import('../src/mcp/cells.js'), { registerSoftgoodsTools } = await import('../src/mcp/softgoods.js');
+  const tools = [], server = { registerTool: (name, def) => tools.push([name, def.description.length]) };
+  registerCellTools(server, {}); registerSoftgoodsTools(server, {});
+  assert.ok(tools.length > 17);
   assert.deepEqual(tools.filter(([, n]) => n > 4000), []);
 });

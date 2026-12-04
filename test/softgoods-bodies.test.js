@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { SoftgoodsDocument, validateSoftgoodsDocument } from '../src/core/softgoods-document.js';
 import { GraphError } from '../src/core/errors.js';
 import { softgoodsRouter } from '../src/server/softgoods.js';
-import { registerSoftgoodsTools } from '../src/mcp/softgoods.js';
+import { registerSoftgoodsTools, SOFTGOODS_TOPICS } from '../src/mcp/softgoods.js';
 import { simulate, advance } from '../web/softgoods-worker.js';
 import { meshField } from '../web/softgoods-sdf.js';
 import { drapeDocument, drapeDocumentAsync, simulationInput } from '../src/core/softgoods-drape.js';
@@ -261,7 +261,7 @@ test('the MCP set tool takes bodies, body placement, the full avatar and the flo
   await set.handler(schema.parse({ patterns: [], seams: [], avatar: null })); assert.equal(calls[2][1].body.simulation.avatar, null, 'avatar: null goes through, to take the avatar away');
   await set.handler(schema.parse({ patterns: [], seams: [] })); assert.equal('avatar' in calls[4][1].body.simulation, false);
   assert.throws(() => schema.parse({ patterns: [], seams: [], avatar: { size: 'XXL' } })); assert.throws(() => schema.parse({ patterns: [], seams: [], bodies: [{ id: 'a', source: {}, clearance: -1 }] }));
-  for (const word of ['Bodies', 'source', 'clearance', 'left-arm', 'seated', 'NOT from a standard', 'check.bodies', 'avatar: null']) assert.ok(set.spec.description.includes(word), `the guide says '${word}'`);
+  for (const word of ['Bodies', 'source', 'clearance', 'left-arm', 'seated', 'NOT from a standard', 'check.bodies', 'avatar: null']) assert.ok(SOFTGOODS_TOPICS['softgoods-design'].includes(word), `the guide says '${word}'`);
 });
 
 test('a cover flattened off a can drapes on that can: it starts on the part, stays outside it and settles', async () => {

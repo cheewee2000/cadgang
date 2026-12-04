@@ -24,7 +24,7 @@ import { importCadFile } from '../src/core/step.js';
 import { softgoodsRouter } from '../src/server/softgoods.js';
 import { cellsRouter } from '../src/server/cells.js';
 import { CellDocument } from '../src/core/cells.js';
-import { registerSoftgoodsTools } from '../src/mcp/softgoods.js';
+import { registerSoftgoodsTools, SOFTGOODS_TOPICS } from '../src/mcp/softgoods.js';
 import { body, side, disc, box, quad, hemisphere, surface, washer } from './fixtures/flatten-meshes.mjs';
 
 const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -401,7 +401,7 @@ test('the flatten tool sends its options as given, and a flattened piece keeps i
   assert.deepEqual(sent[0], ['/softgoods/flatten', { method: 'POST', body: args }]); assert.deepEqual(result.check, { ok: true });
   sent.length = 0; assert.equal((await tools.cadgang_softgoods_flatten.handler(schema.parse({ mode: 'list' }))).check, undefined); assert.equal(sent.length, 1);
   assert.throws(() => schema.parse({ faces: [0.5] })); assert.throws(() => schema.parse({ mode: 'fold' }));
-  assert.match(tools.cadgang_softgoods_get.spec.description, /cadgang_softgoods_flatten/); assert.ok(tools.cadgang_softgoods_edit && tools.cadgang_softgoods_measure && tools.cadgang_softgoods_export, 'registered alongside the other softgoods tools');
+  assert.match(tools.cadgang_softgoods_set.spec.description, /cadgang_softgoods_flatten/); assert.match(SOFTGOODS_TOPICS['softgoods-design'], /cadgang_softgoods_flatten/); assert.ok(tools.cadgang_softgoods_edit && tools.cadgang_softgoods_measure && tools.cadgang_softgoods_export, 'registered alongside the other softgoods tools');
   const r = flattenMesh(body('case', box(100, 60, 40)), { faces: [1] }), parsed = z.object(tools.cadgang_softgoods_set.spec.inputSchema).parse({ patterns: r.patterns, seams: r.seams });
   assert.deepEqual(parsed.patterns[0].source, r.patterns[0].source);
 });

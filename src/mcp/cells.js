@@ -10,6 +10,7 @@
 
 import { z } from 'zod';
 import { ask } from '../ask.js';
+import { SOFTGOODS_TOPICS } from './softgoods.js';
 
 /** Vocabulary only some parts need, kept out of every turn's context: cadgang_reference serves it by topic. */
 const CELL_TOPICS = {
@@ -397,17 +398,19 @@ export function registerCellTools(server, { call, ok, fail, base, headers }) {
   server.registerTool(
     'cadgang_reference',
     {
-      title: 'Read a part of the cell API reference',
-      description: `The cell API reference. cadgang_cells_add's description carries only the everyday card; this is the rest. Read a topic once per session, before writing code that uses it.
+      title: 'Read a part of the cell or softgoods reference',
+      description: `The reference. A tool's description carries only its everyday card (cadgang_cells_add for cells, cadgang_softgoods_set and cadgang_softgoods_trim for softgoods); this is the rest. Read a topic once per session, before writing what uses it.
 
 Topics:
   - cells: every brep operation with its options and caveats, the q filters, sketches and constraints (sk), assert and assertion cells, the authoring loop
   - sheetmetal: sm, parts bent from one flat sheet to a shop's gauge table
-  - softgoods: soft, garments and bags as cell code`,
-      inputSchema: { topic: z.enum(['cells', ...Object.keys(CELL_TOPICS)]) },
+  - softgoods: soft, garments and bags as cell code
+  - softgoods-design: the whole format cadgang_softgoods_set writes (seam spans, measurements, grades, the avatar, bodies, physics, the draped result)
+  - softgoods-trims: every spec key of each kind of trim, and what the exports gain`,
+      inputSchema: { topic: z.enum(['cells', ...Object.keys(CELL_TOPICS), ...Object.keys(SOFTGOODS_TOPICS)]) },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ topic }) => ({ content: [{ type: 'text', text: topic === 'cells' ? CELL_API : CELL_TOPICS[topic] }] })
+    async ({ topic }) => ({ content: [{ type: 'text', text: topic === 'cells' ? CELL_API : CELL_TOPICS[topic] || SOFTGOODS_TOPICS[topic] }] })
   );
 
   // Not offered to the Claude that cadgang_cells_ask itself starts (src/ask.js sets CADGANG_NO_ASK).

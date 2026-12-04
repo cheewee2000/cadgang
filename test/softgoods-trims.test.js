@@ -18,7 +18,7 @@ import { softgoodsRouter } from '../src/server/softgoods.js';
 import { editSoftgoods } from '../src/core/softgoods-edit.js';
 import { simulationInput } from '../src/core/softgoods-drape.js';
 import { simulate } from '../web/softgoods-worker.js';
-import { registerSoftgoodsTools } from '../src/mcp/softgoods.js';
+import { registerSoftgoodsTools, SOFTGOODS_TOPICS } from '../src/mcp/softgoods.js';
 import { tee } from './fixtures/softgoods-tee.js';
 import { exportHashes } from './fixtures/softgoods-baseline.mjs';
 
@@ -404,6 +404,6 @@ test('trims are added, changed and removed through the document, the REST routes
   await tool.handler({ action: 'update', id: 'top_zip', trim: { unitPrice: 2 } }); assert.deepEqual(sent.at(-1), ['/softgoods/trims/top_zip', { method: 'PATCH', body: { unitPrice: 2 } }]);
   await tool.handler({ action: 'remove', id: 'top_zip' }); assert.deepEqual(sent.at(-1), ['/softgoods/trims/top_zip', { method: 'DELETE' }]);
   await tool.handler({ action: 'list' }); assert.deepEqual(sent.at(-1), ['/softgoods/trims', undefined]); await assert.rejects(() => tool.handler({ action: 'remove' }), /needs the id/);
-  for (const word of ['zipper', 'buttonhole', 'DRILL', 'layer 13', 'tailLengths', 'count or pitch']) assert.ok(tool.spec.description.includes(word), word);
-  const set = tools.cadgang_softgoods_set.spec; assert.deepEqual(set.inputSchema.trims.parse([zip]), [zip]); assert.match(set.description, /flat-felled \(2 rows, usually 15 mm, at least 10\)/); assert.match(set.description, /cadgang_softgoods_trim/);
+  for (const word of ['zipper', 'buttonhole', 'DRILL', 'layer 13', 'tailLengths', 'count or pitch']) assert.ok(SOFTGOODS_TOPICS['softgoods-trims'].includes(word), word);
+  const set = tools.cadgang_softgoods_set.spec; assert.deepEqual(set.inputSchema.trims.parse([zip]), [zip]); assert.match(SOFTGOODS_TOPICS['softgoods-design'], /flat-felled \(2 rows, usually 15 mm, at least 10\)/); assert.match(set.description, /cadgang_softgoods_trim/);
 });
