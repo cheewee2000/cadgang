@@ -356,6 +356,7 @@ export function cellsRouter(doc, rootDir, { project = {} } = {}) {
 
   r.post('/document/clear', (req, res) => { doc.clear(); res.json(state()); });
   r.post('/document/checks', (req, res) => { doc.setChecks(req.body?.on !== false); res.json(state()); });
+  r.post('/document/attachments', (req, res) => { try { res.json({ attachments: doc.attach(req.body ?? {}).attachments ?? [] }); } catch (e) { fail(res, e); } });
 
   r.post('/undo', (req, res) => {
     try { res.json(doc.undo()); } catch (e) { fail(res, e); }

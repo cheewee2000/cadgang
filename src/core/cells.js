@@ -143,6 +143,7 @@ export class CellDocument {
     this.checks = true;
     this.revision = 0;
     this.cells = [];
+    this.attachments = [];
     this.output = null;
     this._counter = 0;
     this._undo = [];
@@ -158,6 +159,7 @@ export class CellDocument {
         this.cells = (Array.isArray(data.cells) ? data.cells : [])
           .map((c) => ({ kind: CELL_KIND.model, ...c }));
         this.output = data.output ?? null;
+        this.attachments = Array.isArray(data.attachments) ? data.attachments : [];
         this._counter = data.counter ?? this.cells.length;
       } catch {
         // Corrupt file: start empty rather than refuse to boot.
@@ -177,7 +179,27 @@ export class CellDocument {
       output: this.output,
       cells: this.cells,
       counter: this._counter,
+      ...(this.attachments.length && { attachments: this.attachments }),
     };
+  }
+
+  /**
+   * A file the viewer draws beside the cells and the kernel never loads: a PCB's detailed STEP (thousands of
+   * bodies, part models that are meshes), a scan, a vendor's model. Not part of a cell's geometry, so no check
+   * sees it. file: relative to the project folder, or absolute. at: [x, y, z] mm. rot: degrees about x, then y,
+   * then z (the fixed axes, about the file's own origin), before the move. Attaching a file again replaces its
+   * placement; remove: true takes it off.
+   */
+  attach({ file, at = [0, 0, 0], rot = [0, 0, 0], remove = false } = {}) {
+    if (typeof file !== 'string' || !file.trim()) throw new GraphError('Name the file to attach');
+    const three = (v, what) => { if (!Array.isArray(v) || v.length !== 3 || !v.every(Number.isFinite)) throw new GraphError(`${what} must be three numbers`); return v; };
+    const rest = this.attachments.filter((a) => a.file !== file);
+    if (remove && rest.length === this.attachments.length) throw new GraphError(`'${file}' is not attached`);
+    const abs = this.filePath && path.resolve(path.dirname(path.dirname(this.filePath)), file);   // <project>/cadgang/cells.json
+    if (!remove && abs && !fs.existsSync(abs)) throw new GraphError(`No file at ${abs}`);
+    this.attachments = remove ? rest : [...rest, { file, at: three(at, 'at'), rot: three(rot, 'rot') }];
+    this._touch();
+    return this.toJSON();
   }
 
   _touch() {

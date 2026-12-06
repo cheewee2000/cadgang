@@ -219,7 +219,10 @@ app.get('/api/cells/session', (req, res) => {
     if (!path.isAbsolute(file)) continue;
     for (let dir = path.dirname(file); dir !== path.dirname(dir); dir = path.dirname(dir)) {
       if (!fs.existsSync(path.join(dir, 'cadgang', 'cells.json'))) continue;
-      return res.json({ session: dir === project.dir ? null : sessionFor(dir).key, name: path.basename(dir) });
+      // the files the document attaches (CellDocument.attach), by their full paths: the viewer draws them beside the live model
+      let attachments = [];
+      try { attachments = (JSON.parse(fs.readFileSync(path.join(dir, 'cadgang', 'cells.json'), 'utf8')).attachments ?? []).map((a) => ({ ...a, path: path.resolve(dir, a.file) })); } catch { /* an unreadable document attaches nothing */ }
+      return res.json({ session: dir === project.dir ? null : sessionFor(dir).key, name: path.basename(dir), attachments });
     }
   }
   res.json({});

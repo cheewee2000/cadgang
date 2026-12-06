@@ -789,6 +789,23 @@ Args:
   );
 
   server.registerTool(
+    'cadgang_attach',
+    {
+      title: 'Show a file beside the cells',
+      description: `Attach a file to the cell document: the viewer draws it with the model, placed where you say, and the kernel never loads it. For what is too big or too rough to be cells: a PCB's detailed STEP (Flamingo's STEP HD: thousands of bodies, part models that are triangle meshes), a scan, a vendor's model. It opens with the document from then on and reloads when the file changes. No cell sees it, so no check or interference test covers it: model as cells what must be checked. Returns the document's attachments.
+
+Args:
+  - file: STEP, IGES, STL, OBJ, GLB…, relative to the project folder or absolute
+  - at: [x, y, z] mm, where the file's origin goes (default 0, 0, 0)
+  - rot: degrees about x, then y, then z, before the move (a board mounted face down: [180, 0, 0])
+  - remove: take the file off instead`,
+      inputSchema: { file: z.string(), at: z.array(z.number()).length(3).optional(), rot: z.array(z.number()).length(3).optional(), remove: z.boolean().optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async (body) => { try { return ok(await call('/cells/document/attachments', { method: 'POST', body })); } catch (e) { return fail(e); } }
+  );
+
+  server.registerTool(
     'cadgang_cells_save_version',
     {
       title: 'Save a version now, or annotate one',

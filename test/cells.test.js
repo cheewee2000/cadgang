@@ -580,3 +580,19 @@ test('a drilled hole\'s seam is not one of the corners: noSeams() drops it, and 
   doc.updateCell('corners', { code: "export default ({ brep, q, input }) => brep.fillet(input, q.edges(input).linear().along('z').noSeams().expect(4), 1);" });
   assert.equal(evaluateCells(doc, 'corners', { stopOnError: false }).report.find((c) => c.id === 'corners').status, 'ok');
 });
+
+test('a document attaches a file for the viewer to draw: placed, saved with it, replaced, taken off', async () => {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cadgang-attach-'));
+  fs.mkdirSync(path.join(dir, 'cadgang')); fs.writeFileSync(path.join(dir, 'board.step'), 'x');
+  const file = path.join(dir, 'cadgang', 'cells.json'), doc = new CellDocument(file);
+  assert.throws(() => doc.attach({ file: 'nope.step' }), /No file at/);
+  assert.throws(() => doc.attach({ file: 'board.step', at: [1, 2] }), /three numbers/);
+  doc.attach({ file: 'board.step', at: [0, 0, 3.7] });
+  doc.attach({ file: 'board.step', at: [0, 0, 4], rot: [180, 0, 0] });   // again: its place changes, it is not listed twice
+  assert.deepEqual(new CellDocument(file).attachments, [{ file: 'board.step', at: [0, 0, 4], rot: [180, 0, 0] }]);
+  doc.attach({ file: 'board.step', remove: true });
+  assert.equal(new CellDocument(file).toJSON().attachments, undefined);
+  assert.throws(() => doc.attach({ file: 'board.step', remove: true }), /not attached/);
+  fs.rmSync(dir, { recursive: true });
+});

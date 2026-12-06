@@ -346,6 +346,13 @@ function addLines(positions, name) {
 }
 const inkColor = () => (document.documentElement.dataset.theme === 'dark' ? 0xffffff : 0x000000);
 const addPart = (p, name) => (p.lines ? addLines(p.lines, p.name || name) : addMesh(p.geo, { ...p, name: p.name || name, file: name }));
+/** Move a part that has just been read to where its document attaches it ({at: mm, rot: degrees about x, then y, then z}). */
+function placePart(p, { at = [0, 0, 0], rot = [0, 0, 0] }) {
+  const m = new THREE.Matrix4().compose(new THREE.Vector3(...at), new THREE.Quaternion().setFromEuler(new THREE.Euler(...rot.map((d) => d * Math.PI / 180), 'ZYX')), new THREE.Vector3(1, 1, 1));
+  for (const k of ['position', 'normal']) { const a = p.geo?.getAttribute(k); if (a && !a.isInterleavedBufferAttribute) a.array = a.array.slice(); }   // a mesh file's numbers can be the file's own bytes, which Share and Save keep as read
+  p.geo?.applyMatrix4(m);
+  for (const a of [p.lines, p.edgeLines]) if (a) new THREE.BufferAttribute(a, 3).applyMatrix4(m);
+}
 
 // ------------------------------------------------------------------- bodies
 //
@@ -2667,6 +2674,8 @@ async function openBuffers(files) {
 /** Open from absolute paths — the macOS shell calls this with what Finder handed it. */
 // A load in flight counts as a file on screen, and only the newest load may add parts: at launch a window still
 // fetching its restored file took a Finder or Claude open in place, and both loads landed in it (wrong file, wrong tab).
+let attached = new Set();   // the paths the live document on screen attaches: a change to one reloads the window
+const attachedParts = new Map();   // path -> {key, buf, parts}: an attached file as last read and placed. A cell edit reloads the window, and a board of thousands of bodies is not read again for it
 let loadSeq = 0, loading = false, liveKey;   // liveKey: the cell session this window shows live (null = the app's own project), undefined on a file
 window.cadgangOpen = async function cadgangOpen(paths, { keep = false } = {}) {
   paths = [].concat(paths);
@@ -2697,7 +2706,10 @@ async function openPaths(paths, keep, mine) {
   // reads its windows' addresses to reopen the same files after a quit or a crash, even one mid-load.
   if (!follow) window.history.replaceState(null, '', `${location.pathname}?open=${encodeURIComponent(subject)}`);   // window.history: `history` here is the undo stack
   let shown = 0, label = '';
-  for (const p of paths) {
+  const todo = paths.map((p) => ({ p }));   // a live document adds the files it attaches, each with its place
+  attached = new Set();
+  if (!sameFile) attachedParts.clear();
+  for (const { p, place } of todo) {
     const live = LIVE_EXT.test(p) && await fetch(`api/cells/session?subject=${encodeURIComponent(p)}`).then((r) => r.json()).catch(() => null);
     const name = live?.name ? `${live.name} (live)` : p.split('/').pop();
     if (!stale) { say(`loading ${name}…`); progressStart(name); }
@@ -2705,14 +2717,16 @@ async function openPaths(paths, keep, mine) {
     try {
       const q = `path=${encodeURIComponent(p)}`;
       const cad = !!live || CAD_EXT.test(name);
-      if (live) liveKey = live.session ?? null;
-      const buf = await fetchBuffer(live ? `api/cells/live${live.session ? `?session=${encodeURIComponent(live.session)}` : ''}` : cad ? `api/view/tessellate?${q}` : `api/view/file?${q}`, cad && !live ? { method: 'POST' } : undefined);
+      if (live) { liveKey = live.session ?? null; for (const a of live.attachments ?? []) { todo.push({ p: a.path, place: a }); attached.add(a.path); } }
+      const placeKey = place && JSON.stringify([place.at, place.rot]), had = place && attachedParts.get(p)?.key === placeKey ? attachedParts.get(p) : null;
+      const buf = had?.buf ?? await fetchBuffer(live ? `api/cells/live${live.session ? `?session=${encodeURIComponent(live.session)}` : ''}` : cad ? `api/view/tessellate?${q}` : `api/view/file?${q}`, cad && !live ? { method: 'POST' } : undefined);
       if (!mine()) return;   // a newer open took this window
-      const parts = cad ? parseCad(buf) : await parseMesh(name.toLowerCase().split('.').pop(), buf, name, `api/view/file?path=${encodeURIComponent(p.slice(0, p.lastIndexOf('/') + 1))}`);
+      const parts = had?.parts ?? (cad ? parseCad(buf) : await parseMesh(name.toLowerCase().split('.').pop(), buf, name, `api/view/file?path=${encodeURIComponent(p.slice(0, p.lastIndexOf('/') + 1))}`));
+      if (place && !had) { for (const part of parts) placePart(part, place); attachedParts.set(p, { key: placeKey, buf, parts }); }
       if (!mine() || ticket !== loadTicket) return;   // a newer open took this window, or a newer load the progress bar
       if (stale) { clearModel(); stale = false; }
       hideDraft();   // the real model is here
-      sources.push({ name, cad, buffer: buf });
+      sources.push({ name, cad, buffer: buf, ...(place && { place: { at: place.at, rot: place.rot } }) });
       for (const part of parts) addPart(part, name);
       shown++; label = name; progressEnd(name, performance.now() - tf);
     } catch (e) { if (mine() && ticket === loadTicket) { progressEnd(); if (stale) say(`${name}: ${e.message}`, true); else loadFailed(name, e); } return; }   // a failed reload leaves the last good model up
@@ -3084,7 +3098,7 @@ document.addEventListener('visibilitychange', focus);
     if (msg.type === 'cells_progress' && liveKey !== undefined && (msg.session ?? null) === liveKey && msg.cell) { const el = $('#busy'); if (!el.hidden) el.querySelector('span').textContent = `${msg.kind === 'assert' ? 'testing' : 'building'} ${msg.cell}${msg.op && msg.op !== 'cell' ? ` · ${msg.op}` : ''}…`; }
     if (msg.type === 'cells_progress' && liveKey !== undefined && (msg.session ?? null) === liveKey) showDraft(msg);   // which cell, and the step it is on
     if (msg.type === 'cells_changed' && liveKey !== undefined && (msg.session ?? null) === liveKey) window.cadgangOpen(subject.split('|'), { keep: true });   // Claude committed a change: the model on screen follows
-    if (msg.type === 'file_changed' && subject.split('|').includes(msg.path)) { say('file changed, reloading…'); window.cadgangOpen(subject.split('|'), { keep: true }); }
+    if (msg.type === 'file_changed' && (subject.split('|').includes(msg.path) || attached.has(msg.path))) { attachedParts.delete(msg.path); say('file changed, reloading…'); window.cadgangOpen(subject.split('|'), { keep: true }); }
   };
   ws.onclose = () => setTimeout(connect, 1500);
 })();
@@ -3625,7 +3639,7 @@ $('#shareCopy').addEventListener('click', () => { copyText($('#shareLink').href)
 // materials, so unpacking it puts back everything the page was showing.
 function packBundle(extra = {}) {
   const head = new TextEncoder().encode(JSON.stringify({
-    name: $('#fileName').textContent, files: sources.map((f) => ({ name: f.name, cad: f.cad, bytes: f.buffer.byteLength })),
+    name: $('#fileName').textContent, files: sources.map((f) => ({ name: f.name, cad: f.cad, bytes: f.buffer.byteLength, ...(f.place && { place: f.place }) })),
     state: snap(), camera: { yaw: orbit.yaw, pitch: orbit.pitch, dist: orbit.dist, target: orbit.target.toArray() },
     theme: document.documentElement.dataset.bg, ground: ui.ground, light: ui.light, materials: model.children.map(materialOf), subMaterials: model.children.map((m) => m.userData.groups?.map((g) => pickedMaterial(m, g) ?? null) ?? null), ...extra,
   }));
@@ -3643,8 +3657,8 @@ async function loadBundle(buf, { markupFromServer = false } = {}) {
   for (const f of head.files) {
     const part = buf.slice(off, off + f.bytes); off += f.bytes;
     const parts = f.cad ? parseCad(part) : await parseMesh(f.name.toLowerCase().split('.').pop(), part, f.name);
-    sources.push({ name: f.name, cad: f.cad, buffer: part });
-    for (const p of parts) addPart(p, f.name);
+    sources.push({ name: f.name, cad: f.cad, buffer: part, ...(f.place && { place: f.place }) });
+    for (const p of parts) { if (f.place) placePart(p, f.place); addPart(p, f.name); }
   }
   progressEnd();
   fromBundle = true;
