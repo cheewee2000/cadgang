@@ -2606,7 +2606,10 @@ function parseCad(buffer, edges = true) {   // edges: false for a mesh that is o
     if (sub.nrm) geo.setAttribute('normal', new THREE.BufferAttribute(sub.nrm, 3));
     geo.setIndex(new THREE.BufferAttribute(sub.idx, 1));
     const n = typeof names[b] === 'string' ? { name: names[b] } : names[b];   // older servers send bare names
-    parts.push({ geo, edgeLines: edges ? faceBorderEdges(sub.pos, sub.idx, own) : null, faces: own, name: n.name, path: n.path ?? [], color: n.color ?? null, material: n.material ?? '', opacity: n.opacity ?? 1 });
+    // A mesh written as a solid (a PCB export's part models: one flat face per triangle) has a border round every
+    // triangle; its outline is its creases, as for an STL.
+    const faceted = count > 36 && own.length > count * 0.9;
+    parts.push({ geo, edgeLines: !edges ? null : faceted ? creaseEdges(sub.pos, sub.idx, 25) : faceBorderEdges(sub.pos, sub.idx, own), faces: own, name: n.name, path: n.path ?? [], color: n.color ?? null, material: n.material ?? '', opacity: n.opacity ?? 1 });
   }
   return parts;
 }

@@ -169,7 +169,8 @@ export async function importCadFile(buffer, { name = 'import.step', linearDeflec
     const triOff = iOff / 3, triCount = idx.length / 3;
     // OCCT's writer names unnamed solids after itself ("Open CASCADE STEP translator 7.6 1.2"); say "body 2".
     const raw = String(m.name || '').trim();
-    const color = Array.isArray(m.color) && m.color.length === 3 ? m.color.map((c) => +c.toFixed(3)) : null;
+    // OCCT reads a STEP colour as sRGB and hands back linear light; the page (and stepstyle.js, from the text) speak sRGB
+    const color = Array.isArray(m.color) && m.color.length === 3 ? m.color.map((c) => +(c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055).toFixed(3)) : null;
     bodies.push({ first: triOff, count: triCount, name: raw && !/^Open CASCADE/i.test(raw) ? raw : `body ${bodies.length + 1}`, color });
     const brep = Array.isArray(m.brep_faces) && m.brep_faces.length ? m.brep_faces : null;
     if (brep) {

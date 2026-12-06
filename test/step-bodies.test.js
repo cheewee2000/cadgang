@@ -35,6 +35,12 @@ test('a three-solid STEP imports as three bodies whose ranges tile the triangles
   assert.equal(names.length, 3);
 });
 
+test('a colour OCCT read from a STEP comes back as the file wrote it, not as linear light', async () => {
+  // fixtures/cube.stp: COLOUR_RGB('Orange',1.,0.6,0.). OCCT keeps 0.6 as 0.319; the page showed that as a brown.
+  const m = await importCadFile(fs.readFileSync(path.join(path.dirname(fixture), 'cube.stp')), { name: 'cube.stp' });
+  assert.deepEqual(m.bodies[0].color, [1, 0.6, 0]);
+});
+
 test('a nested STEP assembly gives each body its group path and colour (the importer alone flattens it)', async () => {
   // fixtures/nested.step (cadquery): root > G > H > {leaf1 red, leaf2}, root > G > leaf3, root > loose
   const m = await importCadFile(fs.readFileSync(path.join(path.dirname(fixture), 'nested.step')), { name: 'nested.step' });
