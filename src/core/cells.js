@@ -187,17 +187,20 @@ export class CellDocument {
    * A file the viewer draws beside the cells and the kernel never loads: a PCB's detailed STEP (thousands of
    * bodies, part models that are meshes), a scan, a vendor's model. Not part of a cell's geometry, so no check
    * sees it. file: relative to the project folder, or absolute. at: [x, y, z] mm. rot: degrees about x, then y,
-   * then z (the fixed axes, about the file's own origin), before the move. Attaching a file again replaces its
-   * placement; remove: true takes it off.
+   * then z (the fixed axes, about the file's own origin), before the move. replaces: words from the names of the
+   * cells' bodies this file draws in full (the block that stands in for a connector in the fit check): the viewer
+   * unticks those, and the cells and their checks keep them. Attaching a file again replaces its entry; remove:
+   * true takes it off.
    */
-  attach({ file, at = [0, 0, 0], rot = [0, 0, 0], remove = false } = {}) {
+  attach({ file, at = [0, 0, 0], rot = [0, 0, 0], replaces = [], remove = false } = {}) {
     if (typeof file !== 'string' || !file.trim()) throw new GraphError('Name the file to attach');
     const three = (v, what) => { if (!Array.isArray(v) || v.length !== 3 || !v.every(Number.isFinite)) throw new GraphError(`${what} must be three numbers`); return v; };
     const rest = this.attachments.filter((a) => a.file !== file);
     if (remove && rest.length === this.attachments.length) throw new GraphError(`'${file}' is not attached`);
     const abs = this.filePath && path.resolve(path.dirname(path.dirname(this.filePath)), file);   // <project>/cadgang/cells.json
     if (!remove && abs && !fs.existsSync(abs)) throw new GraphError(`No file at ${abs}`);
-    this.attachments = remove ? rest : [...rest, { file, at: three(at, 'at'), rot: three(rot, 'rot') }];
+    if (!Array.isArray(replaces) || !replaces.every((w) => typeof w === 'string' && w.trim())) throw new GraphError('replaces must be a list of words from body names');
+    this.attachments = remove ? rest : [...rest, { file, at: three(at, 'at'), rot: three(rot, 'rot'), ...(replaces.length && { replaces }) }];
     this._touch();
     return this.toJSON();
   }

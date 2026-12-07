@@ -443,6 +443,11 @@ function listBodies() {
     if (o && o.userData.file !== m.userData.file) { setBodyVisible(m, false); m.userData.dup = `repeats ${o.userData.name} of ${o.userData.file}`; dups.push(`${m.userData.file} repeats ${o.userData.name} of ${o.userData.file}: unticked`); }
     else if (!o) first.set(sig(m), m);
   }
+  // A body of the cells that an attached file draws in full (its `replaces` words): unticked the same way, kept for the checks.
+  for (const m of model.children) {
+    const r = m.isMesh && !m.userData.dup && replaced.find((r) => r.file !== m.userData.file && r.words.some((w) => m.userData.name.toLowerCase().includes(w)));
+    if (r) { setBodyVisible(m, false); m.userData.dup = `drawn by ${r.file}`; }
+  }
   // Explode vectors: radial at once; the solver (cylinders, contacts, collisions) runs for files small enough
   // (solvable), where its rays and fits do not take seconds.
   radialOffsets(model.children, bbox.getCenter(new THREE.Vector3()));
@@ -2675,6 +2680,7 @@ async function openBuffers(files) {
 // A load in flight counts as a file on screen, and only the newest load may add parts: at launch a window still
 // fetching its restored file took a Finder or Claude open in place, and both loads landed in it (wrong file, wrong tab).
 let attached = new Set();   // the paths the live document on screen attaches: a change to one reloads the window
+let replaced = [];   // [{file, words}] an attached file and the words naming the cells' bodies it draws in full: those are unticked (listBodies)
 const attachedParts = new Map();   // path -> {key, buf, parts}: an attached file as last read and placed. A cell edit reloads the window, and a board of thousands of bodies is not read again for it
 let loadSeq = 0, loading = false, liveKey;   // liveKey: the cell session this window shows live (null = the app's own project), undefined on a file
 window.cadgangOpen = async function cadgangOpen(paths, { keep = false } = {}) {
@@ -2707,7 +2713,7 @@ async function openPaths(paths, keep, mine) {
   if (!follow) window.history.replaceState(null, '', `${location.pathname}?open=${encodeURIComponent(subject)}`);   // window.history: `history` here is the undo stack
   let shown = 0, label = '';
   const todo = paths.map((p) => ({ p }));   // a live document adds the files it attaches, each with its place
-  attached = new Set();
+  attached = new Set(); replaced = [];
   if (!sameFile) attachedParts.clear();
   for (const { p, place } of todo) {
     const live = LIVE_EXT.test(p) && await fetch(`api/cells/session?subject=${encodeURIComponent(p)}`).then((r) => r.json()).catch(() => null);
@@ -2717,7 +2723,7 @@ async function openPaths(paths, keep, mine) {
     try {
       const q = `path=${encodeURIComponent(p)}`;
       const cad = !!live || CAD_EXT.test(name);
-      if (live) { liveKey = live.session ?? null; for (const a of live.attachments ?? []) { todo.push({ p: a.path, place: a }); attached.add(a.path); } }
+      if (live) { liveKey = live.session ?? null; for (const a of live.attachments ?? []) { todo.push({ p: a.path, place: a }); attached.add(a.path); if (a.replaces?.length) replaced.push({ file: a.path.split('/').pop(), words: a.replaces.map((w) => w.toLowerCase()) }); } }
       const placeKey = place && JSON.stringify([place.at, place.rot]), had = place && attachedParts.get(p)?.key === placeKey ? attachedParts.get(p) : null;
       const buf = had?.buf ?? await fetchBuffer(live ? `api/cells/live${live.session ? `?session=${encodeURIComponent(live.session)}` : ''}` : cad ? `api/view/tessellate?${q}` : `api/view/file?${q}`, cad && !live ? { method: 'POST' } : undefined);
       if (!mine()) return;   // a newer open took this window

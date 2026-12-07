@@ -589,8 +589,9 @@ test('a document attaches a file for the viewer to draw: placed, saved with it, 
   assert.throws(() => doc.attach({ file: 'nope.step' }), /No file at/);
   assert.throws(() => doc.attach({ file: 'board.step', at: [1, 2] }), /three numbers/);
   doc.attach({ file: 'board.step', at: [0, 0, 3.7] });
-  doc.attach({ file: 'board.step', at: [0, 0, 4], rot: [180, 0, 0] });   // again: its place changes, it is not listed twice
-  assert.deepEqual(new CellDocument(file).attachments, [{ file: 'board.step', at: [0, 0, 4], rot: [180, 0, 0] }]);
+  doc.attach({ file: 'board.step', at: [0, 0, 4], rot: [180, 0, 0], replaces: ['thumbwheel'] });   // again: its place changes, it is not listed twice
+  assert.deepEqual(new CellDocument(file).attachments, [{ file: 'board.step', at: [0, 0, 4], rot: [180, 0, 0], replaces: ['thumbwheel'] }]);
+  assert.throws(() => doc.attach({ file: 'board.step', replaces: 'thumbwheel' }), /list of words/);
   doc.attach({ file: 'board.step', remove: true });
   assert.equal(new CellDocument(file).toJSON().attachments, undefined);
   assert.throws(() => doc.attach({ file: 'board.step', remove: true }), /not attached/);

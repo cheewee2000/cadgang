@@ -798,8 +798,9 @@ Args:
   - file: STEP, IGES, STL, OBJ, GLB…, relative to the project folder or absolute
   - at: [x, y, z] mm, where the file's origin goes (default 0, 0, 0)
   - rot: degrees about x, then y, then z, before the move (a board mounted face down: [180, 0, 0])
+  - replaces: words from the names of the cells' bodies this file draws in full (['thumbwheel', 'USB-C receptacle']): the viewer unticks those stand-ins so the part is not drawn twice; the cells and their checks keep them
   - remove: take the file off instead`,
-      inputSchema: { file: z.string(), at: z.array(z.number()).length(3).optional(), rot: z.array(z.number()).length(3).optional(), remove: z.boolean().optional() },
+      inputSchema: { file: z.string(), at: z.array(z.number()).length(3).optional(), rot: z.array(z.number()).length(3).optional(), replaces: z.array(z.string()).optional(), remove: z.boolean().optional() },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async (body) => { try { return ok(await call('/cells/document/attachments', { method: 'POST', body })); } catch (e) { return fail(e); } }
