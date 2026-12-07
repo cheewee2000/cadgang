@@ -436,17 +436,17 @@ function listBodies() {
   // draw twice in the same place and fight triangle by triangle: the same box to a micron → untick it.
   // (Not the vertex count: the standalone leg tessellates to 4041 vertices, the one in the bench to 3629.)
   const sig = (m) => { const b = m.geometry.boundingBox ?? (m.geometry.computeBoundingBox(), m.geometry.boundingBox); return [...b.min.toArray(), ...b.max.toArray()].map((v) => +v.toFixed(3)).join(); };
-  const first = new Map(), dups = [];
-  for (const m of model.children) {
-    if (!m.isMesh) continue;
-    const o = first.get(sig(m));
-    if (o && o.userData.file !== m.userData.file) { setBodyVisible(m, false); m.userData.dup = `repeats ${o.userData.name} of ${o.userData.file}`; dups.push(`${m.userData.file} repeats ${o.userData.name} of ${o.userData.file}: unticked`); }
-    else if (!o) first.set(sig(m), m);
-  }
-  // A body of the cells that an attached file draws in full (its `replaces` words): unticked the same way, kept for the checks.
+  // A body of the cells that an attached file draws in full (its `replaces` words): unticked, kept for the checks. Before the repeats, so the file's own body is not unticked as a repeat of its stand-in.
   for (const m of model.children) {
     const r = m.isMesh && !m.userData.dup && replaced.find((r) => r.file !== m.userData.file && r.words.some((w) => m.userData.name.toLowerCase().includes(w)));
     if (r) { setBodyVisible(m, false); m.userData.dup = `drawn by ${r.file}`; }
+  }
+  const first = new Map(), dups = [];
+  for (const m of model.children) {
+    if (!m.isMesh || m.userData.dup) continue;
+    const o = first.get(sig(m));
+    if (o && o.userData.file !== m.userData.file) { setBodyVisible(m, false); m.userData.dup = `repeats ${o.userData.name} of ${o.userData.file}`; dups.push(`${m.userData.file} repeats ${o.userData.name} of ${o.userData.file}: unticked`); }
+    else if (!o) first.set(sig(m), m);
   }
   // Explode vectors: radial at once; the solver (cylinders, contacts, collisions) runs for files small enough
   // (solvable), where its rays and fits do not take seconds.
