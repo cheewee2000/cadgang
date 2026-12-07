@@ -202,6 +202,12 @@ function pullCloth(e, c) {
 
 function clearModel() {
   endSoft();
+  // An attached file's parts are kept for the next reload (attachedParts), and the turn was baked into their
+  // numbers (bakeRot): put them back in the file's frame, or the reload turns them a second time.
+  if (rot.w < 1 - 1e-9 && attachedParts.size) {
+    const back = new THREE.Matrix4().makeRotationFromQuaternion(rot).invert();
+    for (const m of model.children) for (const g of [m.geometry, m.userData.edges?.geometry]) g?.applyMatrix4(back);
+  }
   for (const g of [model, edges]) {
     for (const o of g.children) { o.geometry?.dispose(); o.userData.sil?.line?.geometry.dispose(); if (o.material !== edgeMaterial) for (const x of [].concat(o.material ?? [])) x.dispose?.(); }
     g.clear();
