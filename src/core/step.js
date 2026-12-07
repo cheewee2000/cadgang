@@ -193,6 +193,10 @@ export async function importCadFile(buffer, { name = 'import.step', linearDeflec
     const parents = stepParents(buffer);
     for (const b of bodies) { const p = parents.get(b.name); if (p?.length) b.path = p; }
     fillStyles(buffer, result, bodies, parents);
+    // A PCB export (Flamingo writes the board first, then its silk, pads and parts): all of it rides the board,
+    // so an exploded assembly keeps the parts on their board.
+    const head = Buffer.from(buffer.buffer ?? buffer, buffer.byteOffset ?? 0, Math.min(400, buffer.byteLength)).toString('latin1');
+    if (/FILE_DESCRIPTION\s*\(\s*\(\s*'Flamingo PCB export'/.test(head)) for (let i = 1; i < bodies.length; i++) bodies[i].rides = 0;
   }
 
   const metadataMs = performance.now() - metadataStarted;

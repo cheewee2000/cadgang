@@ -339,6 +339,7 @@ function addMesh(geo, { edgeLines, faces, flat = false, name = '', file = '', pa
     m.userData.edges = l;
     if (ui.wire) styleMesh(m);   // styled before it had edges: now the wireframe can be them
   }
+  return m;
 }
 
 /** A DXF layer: line segments in the page's ink. Measure, markup and section see it like a body. */
@@ -352,6 +353,13 @@ function addLines(positions, name) {
 }
 const inkColor = () => (document.documentElement.dataset.theme === 'dark' ? 0xffffff : 0x000000);
 const addPart = (p, name) => (p.lines ? addLines(p.lines, p.name || name) : addMesh(p.geo, { ...p, name: p.name || name, file: name }));
+/** Add one file's parts. A part the file says stays on another (rides: a PCB's parts, pads and silk on its board)
+ *  is tied to that body: EXPLODE moves it with its carrier and never on its own (applyExplode, movers). */
+function addParts(parts, name) {
+  const made = parts.map((p) => addPart(p, name));
+  parts.forEach((p, i) => { if (p.rides != null && p.rides !== i && made[i] && made[p.rides]) made[i].userData.carrier = made[p.rides]; });
+}
+const movers = () => model.children.filter((m) => !m.userData.carrier);   // the bodies EXPLODE plans: all but those tied to a carrier
 /** Move a part that has just been read to where its document attaches it ({at: mm, rot: degrees about x, then y, then z}). */
 function placePart(p, { at = [0, 0, 0], rot = [0, 0, 0] }) {
   const m = new THREE.Matrix4().compose(new THREE.Vector3(...at), new THREE.Quaternion().setFromEuler(new THREE.Euler(...rot.map((d) => d * Math.PI / 180), 'ZYX')), new THREE.Vector3(1, 1, 1));
@@ -447,6 +455,12 @@ function listBodies() {
     const r = m.isMesh && !m.userData.dup && replaced.find((r) => r.file !== m.userData.file && r.words.some((w) => m.userData.name.toLowerCase().includes(w)));
     if (r) { setBodyVisible(m, false); m.userData.dup = `drawn by ${r.file}`; }
   }
+  // The file's body that stands where a replaced stand-in stood (the detailed board on the board plate: the same box)
+  // goes where that stand-in goes when the assembly explodes, and what rides it follows (addParts, applyExplode).
+  if (replaced.length) {
+    const stood = new Map(model.children.filter((m) => m.isMesh && m.userData.dup?.startsWith('drawn by ')).map((m) => [sig(m), m]));
+    for (const m of model.children) { const o = m.isMesh && !m.userData.dup && !m.userData.carrier && replaced.some((r) => r.file === m.userData.file) && stood.get(sig(m)); if (o) m.userData.carrier = o; }
+  }
   const first = new Map(), dups = [];
   for (const m of model.children) {
     if (!m.isMesh || m.userData.dup) continue;
@@ -456,7 +470,7 @@ function listBodies() {
   }
   // Explode vectors: radial at once; the solver (cylinders, contacts, collisions) runs for files small enough
   // (solvable), where its rays and fits do not take seconds.
-  radialOffsets(model.children, bbox.getCenter(new THREE.Vector3()));
+  radialOffsets(movers(), bbox.getCenter(new THREE.Vector3()));
   $('#resetBtn').hidden = model.children.length < 2;
   // The solver's rays and fits took 1.1 s of a 1.25 s load on a 168-body assembly, all before the model was drawn
   // once. It runs after the first frame: the radial vectors above serve until it lands.
@@ -663,9 +677,9 @@ function saveBodies() {
 // (168 bodies 0.6 s, 235 bodies 1.2 s, 817 bodies 15 s), hardly with their triangles (123 bodies of 416,000 triangles: 0.4 s).
 // ponytail: under 300,000 triangles always solves, as it did before the count of bodies was looked at; hundreds of small bodies under that still wait.
 function solvable() {
-  const n = model.children.length;
+  const all = movers(), n = all.length;   // a board's parts ride it: thousands of them are not the solver's
   if (n < 2) return false;
-  const tris = model.children.reduce((t, m) => t + (m.geometry.index ? m.geometry.index.count : m.geometry.getAttribute('position').count) / 3, 0);
+  const tris = all.reduce((t, m) => t + (m.geometry.index ? m.geometry.index.count : m.geometry.getAttribute('position').count) / 3, 0);
   return tris <= 300000 || (n <= 300 && tris <= 2000000);   // past two million triangles the trees the rays walk take seconds to build
 }
 let solveDue = null;   // the solve a load put off until its first frame; anything that needs the vectors now runs it
@@ -676,7 +690,7 @@ function solveExplode() {
   const q = rot.clone(), turned = q.w < 1 - 1e-9;
   if (turned) bakeRot(new THREE.Quaternion());
   for (const m of model.children) { m.position.set(0, 0, 0); m.quaternion.identity(); m.updateMatrixWorld(true); }
-  explodeOffsets(model.children, bbox.getCenter(new THREE.Vector3()), jointHints());
+  explodeOffsets(movers(), bbox.getCenter(new THREE.Vector3()), jointHints());
   solvedFor = hintSig();
   if (turned) bakeRot(q);
   applyExplode();
@@ -1280,6 +1294,7 @@ function applyExplode() {
     const at = m.userData.exPos ??= new THREE.Vector3();
     if (done.has(m)) return at;
     done.add(m);
+    if (m.userData.carrier) return at.copy(place(m.userData.carrier));   // tied to its carrier (a part on its PCB): it goes where that goes, and nowhere else
     const v = explodeVec(m), len = v.length();
     at.copy(v).multiplyScalar(len ? (maxTravel(m) * stageFrac(m, k)) / len : 0);
     if (m.userData.parent && m.userData.fixStage == null) at.add(place(m.userData.parent));
@@ -2627,7 +2642,7 @@ function parseCad(buffer, edges = true) {   // edges: false for a mesh that is o
     // A mesh written as a solid (a PCB export's part models: one flat face per triangle) has a border round every
     // triangle; its outline is its creases, as for an STL.
     const faceted = count > 36 && own.length > count * 0.9;
-    parts.push({ geo, edgeLines: !edges ? null : faceted ? creaseEdges(sub.pos, sub.idx, 25) : faceBorderEdges(sub.pos, sub.idx, own), faces: own, name: n.name, path: n.path ?? [], color: n.color ?? null, material: n.material ?? '', opacity: n.opacity ?? 1 });
+    parts.push({ geo, edgeLines: !edges ? null : faceted ? creaseEdges(sub.pos, sub.idx, 25) : faceBorderEdges(sub.pos, sub.idx, own), faces: own, name: n.name, path: n.path ?? [], color: n.color ?? null, material: n.material ?? '', opacity: n.opacity ?? 1, rides: n.rides ?? null });
   }
   return parts;
 }
@@ -2675,7 +2690,7 @@ async function openBuffers(files) {
       const parts = cad ? parseCad(buf) : await parseMesh(ext, buf, name);
       if (ticket !== loadTicket) return;   // the newer load owns the progress bar
       sources.push({ name, cad, buffer: buf });
-      for (const p of parts) addPart(p, name);
+      addParts(parts, name);
       shown++; label = name; progressEnd(name, performance.now() - tf);
     } catch (e) { if (ticket === loadTicket) { progressEnd(); loadFailed(name, e); } return; }
   }
@@ -2739,7 +2754,7 @@ async function openPaths(paths, keep, mine) {
       if (stale) { clearModel(); stale = false; }
       hideDraft();   // the real model is here
       sources.push({ name, cad, buffer: buf, ...(place && { place: { at: place.at, rot: place.rot } }) });
-      for (const part of parts) addPart(part, name);
+      addParts(parts, name);
       shown++; label = name; progressEnd(name, performance.now() - tf);
     } catch (e) { if (mine() && ticket === loadTicket) { progressEnd(); if (stale) say(`${name}: ${e.message}`, true); else loadFailed(name, e); } return; }   // a failed reload leaves the last good model up
   }
@@ -3670,7 +3685,8 @@ async function loadBundle(buf, { markupFromServer = false } = {}) {
     const part = buf.slice(off, off + f.bytes); off += f.bytes;
     const parts = f.cad ? parseCad(part) : await parseMesh(f.name.toLowerCase().split('.').pop(), part, f.name);
     sources.push({ name: f.name, cad: f.cad, buffer: part, ...(f.place && { place: f.place }) });
-    for (const p of parts) { if (f.place) placePart(p, f.place); addPart(p, f.name); }
+    if (f.place) for (const p of parts) placePart(p, f.place);
+    addParts(parts, f.name);
   }
   progressEnd();
   fromBundle = true;

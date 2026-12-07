@@ -141,3 +141,14 @@ test('the native importer gives every body the same name, path and colour as the
     assert.deepEqual(tree(native.root), tree(occt.ReadStepFile(new Uint8Array(buf), {}).root), name);
   }
 });
+
+test("a Flamingo PCB export's bodies all ride its first body, the board; any other STEP's ride nothing", async () => {
+  const plain = await importCadFile(fs.readFileSync(fixture), { name: 'asm.step' });
+  assert.ok(plain.bodies.every((b) => b.rides == null));
+  const text = fs.readFileSync(fixture, 'latin1').replace(/FILE_DESCRIPTION\s*\(\s*\([^)]*\)/, "FILE_DESCRIPTION(('Flamingo PCB export')");
+  const pcb = await importCadFile(Buffer.from(text, 'latin1'), { name: 'board.step' });
+  assert.deepEqual(pcb.bodies.map((b) => b.rides ?? null), [null, 0, 0]);
+  const buf = pack(pcb), head = new Uint32Array(buf.buffer, buf.byteOffset, 6);
+  const names = JSON.parse(buf.subarray(buf.length - head[4]).toString('utf8'));   // the page reads the same list (parseCad)
+  assert.deepEqual(names.map((n) => n.rides ?? null), [null, 0, 0]);
+});
