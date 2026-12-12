@@ -25,6 +25,7 @@ import express from 'express';
 import { execFile } from 'node:child_process';
 import { importCadFileInWorker as importCadFile } from '../core/step.js';
 import { deployShare } from './vercel.js';
+import { gangToken, gangProjects, gangPost } from './gang.js';
 
 // Imports kept on disk (see /tessellate): reopening a file, or the app restoring its windows, reads the import made
 // last time. The stamp changes whenever the importer or this file does, so an old import is never served by new code.
@@ -109,6 +110,8 @@ export function pack(m) {
  *                                       a new one first and waits up to ?wait= seconds (default 3)
  *   GET     /api/view/screen.png        the image alone
  *   POST    /api/view/open {paths}      tell every open page to open these files (the MCP tool)
+ *   GET     /api/view/gang              Post to gang: {on} (a cadgang.com token is saved) and the user's projects
+ *   POST    /api/view/gang {subject, png, slug|title, label, note}  post the file on screen to cadgang.com
  *   GET|PUT /api/view/parts?subject=    per-file explode axes and maxima, by body name
  *   POST    /api/view/ask {what, args, subject}  ask the page showing `subject` to compute something (a joint
  *                                       sweep) and wait up to ?wait= seconds (default 20) for its answer
@@ -513,6 +516,21 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
       await fs.mkdir(path.dirname(VERCEL_TOKEN_FILE), { recursive: true });
       await (token ? fs.writeFile(VERCEL_TOKEN_FILE, token, { mode: 0o600 }) : fs.rm(VERCEL_TOKEN_FILE, { force: true }));
       res.json({ token: !!token });
+    } catch (e) { next(e); }
+  });
+  // Post to gang (gang.js): only shown once cadgang.com's Start has written a token to ~/.cadgang/gang_token.
+  r.get('/gang', async (req, res, next) => {
+    try {
+      if (!mayReadLocal(req) || !gangToken()) return res.json({ on: false });
+      res.json({ on: true, projects: await gangProjects() });
+    } catch (e) { res.json({ on: true, error: e.message }); }
+  });
+  r.post('/gang', express.json({ limit: '64mb' }), async (req, res, next) => {
+    try {
+      if (!mayReadLocal(req)) throw Object.assign(new Error('Posting to the gang starts from the Mac app'), { status: 403 });
+      if (!gangToken()) throw Object.assign(new Error('Make a token on Start at cadgang.com first'), { status: 428 });
+      const paths = String(req.body?.subject || '').split('|').filter((p) => path.isAbsolute(p));
+      res.json(await gangPost({ ...req.body, paths }));
     } catch (e) { next(e); }
   });
   r.post('/share', express.raw({ type: () => true, limit: '1gb' }), async (req, res, next) => {
