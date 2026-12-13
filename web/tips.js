@@ -3,6 +3,14 @@
 export const TIPS = [
   'Click this box for another tip. It goes away once you have seen them all and comes back when a release brings new ones. Tips in the footer hides it.',
   'Right-click anywhere for the menu of every command. Click a hotkey there, then press a new key, to make it your own.',
+  // the arrow, and how a mark sets Claude to work
+  'ARROW points at a spot and says what to do about it: press on the spot, drag to where the words go, let go, type, then Enter. ⇧Enter starts a new line.',
+  'An arrow\'s head snaps to the corner, centre or edge that lights up under the mouse. Hold ⌥ to put it anywhere.',
+  'An arrow or a note sets Claude to work by itself: with Claude Code running in the file\'s folder, the mark is sent the moment Enter saves its words. No "check notes" to type.',
+  'A mark you add while Claude is working waits, and is sent when Claude finishes that turn.',
+  'Marks already on the model when a Claude Code session starts are not sent by themselves: they wait above its prompt with Send to Claude, and go along with your next prompt.',
+  'On a model Claude is building, an arrow reaches Claude with the edges it points at and the cell that made that body, so Claude can go straight to the edit.',
+  'Marks go to Claude through the cadgang-notes mod, which the Mac app adds to Claude Code on its first launch.',
   '{Fit} fits the model in the window. Double-click a point on the model to centre the view on it.',
   'Shift-click parts to select several, or shift-drag a window: left to right takes the parts fully inside it, right to left every part it touches.',
   '{Hide selected} hides the selected parts. {Show all bodies} shows everything again.',
@@ -44,7 +52,6 @@ export const TIPS = [
   'The ▾ beside BEZIER sets the pen\'s colour and thickness.',
   'Marks Claude has acted on turn green and stay on the model as a record.',
   '{Clear markup} clears all the markup. ERASE takes off one mark.',
-  'With the cadgang-notes mod in Claude Code, a note you pin on the model is sent to Claude by itself once it has text.',
   // bodies and the selection
   '{Selected transparent} makes the selected parts transparent. Clicks pass through a transparent part, so ghost the case and pick what is inside.',
   '{Show only selected} shows only the selected parts.',
