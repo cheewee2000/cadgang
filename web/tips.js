@@ -1,7 +1,7 @@
 // Tips of the day, for the box at the viewer's lower right (view.js). {A command's label} reads as that command's
 // hotkey, the person's own if they remapped it. test/tips.test.js checks every label named here is a command.
 export const TIPS = [
-  'Click this box for another tip. Tips in the footer hides the box. Hover any control to see what it does and its hotkey.',
+  'Click this box for another tip. It goes away once you have seen them all and comes back when a release brings new ones. Tips in the footer hides it.',
   'Right-click anywhere for the menu of every command. Click a hotkey there, then press a new key, to make it your own.',
   '{Fit} fits the model in the window. Double-click a point on the model to centre the view on it.',
   'Shift-click parts to select several, or shift-drag a window: left to right takes the parts fully inside it, right to left every part it touches.',
@@ -37,3 +37,15 @@ export const TIPS = [
   '{Next look} steps the look: shaded, metal, plastic, glass, materials, x-ray, normals.',
   '⌘Z walks back through what you did to the view: moves, markups, the explode, the section.',
 ];
+
+/**
+ * The tip to show, and what to keep: today's tip again, else the first one not shown yet (`next`: the one after
+ * today's). null once every tip has been shown. A tip a release adds has not been shown, so the box comes back for it.
+ * state: { seen: [tip…], day, tip }.
+ */
+export function pickTip(state = {}, day, next = false, tips = TIPS) {
+  const seen = new Set((state.seen || []).filter((t) => tips.includes(t)));
+  const tip = !next && state.day === day && tips.includes(state.tip) ? state.tip : tips.find((t) => !seen.has(t)) ?? null;
+  if (tip) seen.add(tip);
+  return { tip, state: { seen: [...seen], day, tip } };
+}

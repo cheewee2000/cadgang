@@ -38,7 +38,7 @@ import { createTriad } from './triad.js';
 import { createPlanes } from './planes.js';
 import { turnAbout as turnOrbit, yawPitchOf, offsetOf } from './orbitmath.js';
 import { createSoftGrab } from './softgrab.js';
-import { TIPS } from './tips.js';
+import { TIPS, pickTip } from './tips.js';
 
 const $ = (s) => document.querySelector(s);
 const ui = { edges: true, wire: false, grid: true, ruler: false, units: 'mm', look: 'shaded', ortho: false, flat: false, color: false, mode: 'explode' };   // mode: what a drag and the right-click menu do to a part: 'explode' slides it out, 'joint' moves it on its joint // flat: a 2D drawing is open
@@ -3406,19 +3406,29 @@ const viewCube = createViewCube({ THREE, container: viewport, getCamera: () => c
 const hudBR = Object.assign(document.createElement('div'), { className: 'hud hud-br' });
 viewport.append(hudBR);
 hudBR.append(viewCube.el, $('#sectAxis'));
-// Over the view cube: a tip of the day (tips.js). A click takes the next tip. The footer's Tips button turns the box
-// off, kept with the view preferences.
+// Over the view cube: a tip of the day (tips.js), until every tip has been shown; then the box is gone until a release
+// adds tips. A click takes the next tip. The footer's Tips button turns the box off, kept with the view preferences;
+// off and on again, once all have been shown, starts them over. What has been shown is each person's own (TIPS_KEY).
 const hint = Object.assign(document.createElement('div'), { className: 'hint' });
 hudBR.prepend(hint);
-let tipNo = Math.floor(Date.now() / 864e5);   // a new tip each day
-function hintShow() {
-  hint.textContent = TIPS[tipNo % TIPS.length].replace(/\{([^}]+)\}/g, (_, l) => { const c = CMDS.find((c) => c.label === l); return c?.key ? keyLabel(c) : `${l} (no key)`; });
+const TIPS_KEY = 'cadgang-tips';
+function hintShow(next = false, again = false) {
+  hint.hidden = true;
+  if (!ui.tips) return;
+  let was = {};
+  try { was = (!again && JSON.parse(localStorage.getItem(TIPS_KEY))) || {}; } catch {}   // read each time: another window may have shown some
+  const { tip, state } = pickTip(was, Math.floor(Date.now() / 864e5), next);
+  try { localStorage.setItem(TIPS_KEY, JSON.stringify(state)); } catch {}
+  if (!tip) return;
+  hint.hidden = false;
+  hint.textContent = tip.replace(/\{([^}]+)\}/g, (_, l) => { const c = CMDS.find((c) => c.label === l); return c?.key ? keyLabel(c) : `${l} (no key)`; });
 }
-hint.addEventListener('click', () => { tipNo++; hintShow(); });
+hint.addEventListener('click', () => hintShow(true));
 ui.tips = true;
-function setTips(on) { ui.tips = on; $('#tipsBtn').classList.toggle('on', on); hint.hidden = !on; }
+function setTips(on) { ui.tips = on; $('#tipsBtn').classList.toggle('on', on); hint.hidden = true; }   // hintShow fills it
 $('#tipsBtn').addEventListener('click', () => {
   setTips(!ui.tips);
+  hintShow(); if (ui.tips && hint.hidden) hintShow(false, true);   // all shown already: from the first again
   try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...JSON.parse(localStorage.getItem(PREFS_KEY)), tips: ui.tips })); } catch {}
 });
 // For scale: a quarter, a tennis ball, a sheet of looseleaf or a basketball beside the model, above Fit.
@@ -3940,7 +3950,7 @@ function remap(c, k) {
 }
 function resetKeys() { try { localStorage.removeItem(KEYS_KEY); } catch {} applyKeys(); paintTips(); say('hotkeys back to the defaults'); }
 CMDS.push({ sep: true }, { label: 'Reset hotkeys', run: resetKeys });
-applyKeys(); hintShow();
+applyKeys();
 window.addEventListener('storage', (e) => { if (e.key === KEYS_KEY) { applyKeys(); paintTips(); } });   // remapped in another tab
 
 window.addEventListener('keydown', (e) => {
@@ -3996,6 +4006,7 @@ function applyPrefs(p) {
   if (p?.tips === false) setTips(false);
 }
 try { applyPrefs(JSON.parse(localStorage.getItem(PREFS_KEY))); } catch {}
+hintShow();   // after the preferences: a person who turned Tips off is not shown one
 // A FILE'S OWN DISPLAY SETTINGS: the look and the toggles beside it, the background, RENDER's ground and lighting. Each
 // window keeps its file's, by subject, so two tabs do not share them and each comes back as it was left. A file never
 // opened before starts with the ones last used anywhere (PREFS_KEY, THEME_KEY). Units, scrolling and the mode stay the person's.
