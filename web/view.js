@@ -3540,7 +3540,7 @@ fetch('api/health').then((r) => r.json()).then((h) => {
 // SHARE TO IPAD is the old iPad button. A shared link (?share=<id>) opens the whole viewer from that
 // view; its visitors orbit, cut, explode and mark up, but cannot open, save or share files.
 const shareMenu = $('#shareMenu');
-$('#shareBtn').addEventListener('click', (e) => { e.stopPropagation(); shareMenu.hidden = !shareMenu.hidden; $('#vercelForm').hidden = true; });
+$('#shareBtn').addEventListener('click', (e) => { e.stopPropagation(); shareMenu.hidden = !shareMenu.hidden; $('#vercelForm').hidden = true; gangReset(); });
 shareMenu.addEventListener('click', (e) => e.stopPropagation());
 document.addEventListener('click', () => { shareMenu.hidden = true; });
 const shotBlob = () => fetch(markup.snapshot()).then((r) => r.blob());
@@ -3630,6 +3630,60 @@ $('#vercelForm').addEventListener('submit', async (e) => {
   $('#vercelToken').value = ''; $('#vercelForm').hidden = true;
   shareWeb();
 });
+// Post to gang: the file on screen and a picture of the view, to the user's projects on cadgang.com (src/server/gang.js).
+// The item only shows once cadgang.com's Start has saved a token on this Mac, so it is there for the gang and nobody else.
+let gang = { on: false, projects: [] }, gangShot = '', gangUrl = '';
+const NEW_PROJECT = '';
+function gangReset() {
+  for (const id of ['#gangForm', '#gangDone']) $(id).hidden = true;
+  for (const b of shareMenu.querySelectorAll(':scope > button')) b.hidden = b.id === 'shareIpad' ? b.hidden : false;
+  $('#shareGang').hidden = !gang.on;
+  if (!shareMenu.hidden && !window.cadgangServerless) api('/gang').then((d) => { gang = { projects: [], ...d }; $('#shareGang').hidden = !gang.on || !$('#gangForm').hidden || !$('#gangDone').hidden; }, () => {});
+}
+function gangPanel(which) {   // the menu's items give way to the panel
+  for (const b of shareMenu.querySelectorAll(':scope > button')) b.hidden = true;
+  $('#gangForm').hidden = which !== 'form'; $('#gangDone').hidden = which !== 'done';
+}
+function gangPick() {
+  const p = gang.projects.find((x) => x.slug === $('#gangProject').value);
+  $('#gangTitleWrap').hidden = !!p; $('#gangLabelWrap').hidden = !p;
+  $('#gangLabel').value = p ? p.next : '';
+}
+$('#shareGang').addEventListener('click', () => {
+  if (!sources.length) { shareMenu.hidden = true; return say('open a file first', true); }
+  if (!subject.split('|').every((p) => p.startsWith('/'))) { shareMenu.hidden = true; return say('Post to gang sends a file from disk: open it with ⌘O or from Finder', true); }
+  if (gang.error) { shareMenu.hidden = true; return say(gang.error, true); }
+  const sel = $('#gangProject');
+  sel.replaceChildren(...gang.projects.map((p) => new Option(p.title, p.slug)), new Option('New project', NEW_PROJECT));
+  sel.value = gang.projects[0]?.slug ?? NEW_PROJECT;
+  const names = subject.split('|').map((p) => p.split('/').pop());
+  $('#gangFile').textContent = names.join(', ');
+  $('#gangTitle').value = names[0].replace(/\.[^.]+$/, '');
+  $('#gangNote').value = '';
+  gangShot = markup.snapshot(); $('#gangPic').src = gangShot;
+  gangPick(); gangPanel('form');
+  (sel.value ? $('#gangNote') : $('#gangTitle')).focus();
+});
+$('#gangProject').addEventListener('change', gangPick);
+$('#gangClose').addEventListener('click', () => { shareMenu.hidden = true; });
+$('#gangDoneClose').addEventListener('click', () => { shareMenu.hidden = true; });
+$('#gangForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const slug = $('#gangProject').value, btn = $('#gangPost');
+  if (!slug && !$('#gangTitle').value.trim()) return $('#gangTitle').focus();
+  btn.disabled = true; btn.textContent = 'Posting…';
+  try {
+    const d = await api('/gang', { method: 'POST', body: { subject, png: gangShot.split(',')[1], slug: slug || undefined, title: $('#gangTitle').value, label: slug ? $('#gangLabel').value : undefined, note: $('#gangNote').value } });
+    const name = slug ? $('#gangProject').selectedOptions[0].textContent : $('#gangTitle').value.trim();
+    gangUrl = d.url;
+    $('#gangPosted').textContent = `Posted ${name} ${(slug && $('#gangLabel').value.trim()) || `v${d.n}`}.`;
+    $('#gangLink').textContent = d.url.replace(/^https?:\/\//, '');
+    gangPanel('done');
+  } catch (err) { say(`not posted: ${err.message}`, true); }
+  finally { btn.disabled = false; btn.textContent = 'Post'; }
+});
+$('#gangCopy').addEventListener('click', () => { copyText(gangUrl); say('link copied'); });
+$('#gangOpen').addEventListener('click', () => { window.open(gangUrl, '_blank'); shareMenu.hidden = true; });
 async function shareWeb() {
   shareMenu.hidden = true;
   progressStart('vercel-share', 'sharing to Vercel…');   // the bar runs on the clock against the last share's time

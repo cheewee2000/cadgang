@@ -48,6 +48,18 @@ body { display: flex; flex-direction: column; }
 .share-menu button { text-align: left; }
 .vercel-form { display: flex; flex-direction: column; gap: 4px; width: 260px; white-space: normal; padding: 4px; }
 .vercel-form[hidden] { display: none; }
+.share-menu .gang-item { border-top: var(--bw-hair) solid var(--rule); padding-top: 8px; margin-top: 2px; }
+.gang-form { display: flex; flex-direction: column; gap: 10px; width: 340px; white-space: normal; padding: 8px; font-size: var(--fs-12); }
+.gang-form[hidden], .share-menu .gang-form [hidden] { display: none; }
+.gang-head { display: flex; justify-content: space-between; align-items: center; text-transform: uppercase; letter-spacing: .06em; }
+.share-menu .gang-form label { display: flex; flex-direction: column; align-items: stretch; text-align: left; gap: 4px; color: var(--ink-soft); min-width: 0; margin: 0; }
+.share-menu .gang-form input, .share-menu .gang-form select { width: 100%; min-width: 0; box-sizing: border-box; text-align: left; font: inherit; color: var(--ink); border: var(--bw-hair) solid var(--ink); border-radius: 0; padding: 5px 7px; background: var(--paper); }
+.gang-two { display: grid; grid-template-columns: 1fr 84px; gap: 8px; }
+.gang-goes { display: grid; grid-template-columns: 88px 1fr; gap: 10px; align-items: center; border-top: var(--bw-hair) solid var(--rule); border-bottom: var(--bw-hair) solid var(--rule); padding: 8px 0; }
+.gang-goes img { width: 88px; height: 56px; object-fit: cover; border: var(--bw-hair) solid var(--rule); }
+.gang-goes p, .gang-form p { margin: 0; overflow-wrap: anywhere; }
+.gang-link { color: var(--ink-soft); }
+.gang-acts { display: flex; gap: 6px; justify-content: flex-end; }
 .share-dialog { background: var(--paper); color: var(--ink); border: var(--bw-hair) solid var(--ink); border-radius: 0; padding: var(--sp-3); max-width: min(520px, calc(100vw - 32px)); font-size: var(--fs-12); }
 .share-dialog::backdrop { background: rgba(0, 0, 0, 0.2); }
 .share-dialog form { display: flex; flex-direction: column; gap: var(--sp-2); }

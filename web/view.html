@@ -75,6 +75,24 @@
             <input id="vercelToken" type="password" autocomplete="off" spellcheck="false" placeholder="paste token" />
             <button class="ghost" type="submit">Save and share</button>
           </form>
+          <button id="shareGang" class="ghost gang-item" hidden title="Post the file on screen, and a picture of this view, to your projects on cadgang.com">Post to gang</button>
+          <form id="gangForm" class="gang-form" hidden>
+            <div class="gang-head"><span>Post to gang</span><button id="gangClose" class="ghost" type="button" aria-label="Close">×</button></div>
+            <div class="gang-two">
+              <label>Project<select id="gangProject"></select></label>
+              <label id="gangLabelWrap">Version<input id="gangLabel" autocomplete="off" spellcheck="false" /></label>
+            </div>
+            <label id="gangTitleWrap" hidden>Name<input id="gangTitle" autocomplete="off" spellcheck="false" maxlength="80" /></label>
+            <label>What changed<input id="gangNote" autocomplete="off" maxlength="600" /></label>
+            <div class="gang-goes"><img id="gangPic" alt="" /><p><span id="gangFile"></span><br>and this view, as you see it</p></div>
+            <div class="gang-acts"><button id="gangPost" class="ghost on" type="submit">Post</button></div>
+          </form>
+          <div id="gangDone" class="gang-form" hidden>
+            <div class="gang-head"><span>Post to gang</span><button id="gangDoneClose" class="ghost" type="button" aria-label="Close">×</button></div>
+            <p id="gangPosted"></p>
+            <p id="gangLink" class="gang-link"></p>
+            <div class="gang-acts"><button id="gangCopy" class="ghost" type="button">Copy link</button><button id="gangOpen" class="ghost on" type="button">Open</button></div>
+          </div>
           <button id="shareIpad" class="ghost" hidden title="AirDrop this view to a nearby iPad to mark it up with a pencil (copies the link outside the app)">Share to iPad</button>
         </div>
       </span>
