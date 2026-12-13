@@ -32,7 +32,8 @@ test('a new version sends the file, the picture, the name and the note', async (
   assert.ok(url.endsWith('/p/slat-bench?v=4'));
 });
 
-test('a new project needs a name, and a refused token says to make a new one', async () => {
+test('a new project needs a name, only a file the viewer opens is posted, and a refused token says to make a new one', async () => {
+  await assert.rejects(gangPost({ paths: ['/etc/hosts'], title: 'x' }, { fetch: async () => reply(200, {}), token: 't' }), /not a file the viewer opens/);
   await assert.rejects(gangPost({ paths: ['/x.step'], title: ' ' }, { fetch: async () => reply(200, {}), token: 't' }), /name/);
   await assert.rejects(gangProjects({ fetch: async () => reply(401, {}), token: 't' }), /make a new one on Start/);
 });

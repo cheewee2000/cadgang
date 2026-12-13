@@ -11,6 +11,7 @@ import path from 'node:path';
 
 const TOKEN_FILE = path.join(os.homedir(), '.cadgang', 'gang_token');
 const MAX_FILE = 95 << 20;   // cadgang.com refuses files over 95 MB
+const VIEWED = /\.(step|stp|iges|igs|brep|stl|obj|ply|3mf|gltf|glb|fbx|dxf|cadgang)$/i;   // what the viewer opens (web/view.html's accept list): no other file on the Mac is posted
 const saved = () => { try { return fsSync.readFileSync(TOKEN_FILE, 'utf8').split('\n').map((l) => l.trim()); } catch { return []; } };
 export const gangToken = () => saved()[0] || '';
 // The site the token came from (a laptop copy of cadgang.com writes its own address), else cadgang.com.
@@ -49,6 +50,7 @@ export async function gangPost({ paths, png, slug, title, label, note }, opts = 
   let stem = 'cadgang';
   for (const p of paths) {
     const name = path.basename(p);
+    if (!VIEWED.test(name)) throw Object.assign(new Error(`${name} is not a file the viewer opens`), { status: 400 });
     const st = await fs.stat(p).catch(() => null);
     if (!st?.isFile()) throw Object.assign(new Error(`${name} is not on disk any more`), { status: 404 });
     if (st.size > MAX_FILE) throw Object.assign(new Error(`${name} is over 95 MB, more than cadgang.com takes`), { status: 413 });

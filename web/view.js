@@ -3636,12 +3636,12 @@ let gang = { on: false, projects: [] }, gangShot = '', gangUrl = '';
 const NEW_PROJECT = '';
 function gangReset() {
   for (const id of ['#gangForm', '#gangDone']) $(id).hidden = true;
-  for (const b of shareMenu.querySelectorAll(':scope > button')) b.hidden = b.id === 'shareIpad' ? b.hidden : false;
+  shareMenu.classList.remove('gang-open');
   $('#shareGang').hidden = !gang.on;
   if (!shareMenu.hidden && !window.cadgangServerless) api('/gang').then((d) => { gang = { projects: [], ...d }; $('#shareGang').hidden = !gang.on || !$('#gangForm').hidden || !$('#gangDone').hidden; }, () => {});
 }
 function gangPanel(which) {   // the menu's items give way to the panel
-  for (const b of shareMenu.querySelectorAll(':scope > button')) b.hidden = true;
+  shareMenu.classList.add('gang-open');   // a class, not each button's hidden: Share to iPad's own hidden state is kept
   $('#gangForm').hidden = which !== 'form'; $('#gangDone').hidden = which !== 'done';
 }
 function gangPick() {
