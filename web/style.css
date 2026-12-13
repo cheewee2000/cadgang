@@ -263,6 +263,10 @@ header button.ghost, header button.ghost.on { border-color: transparent; }   /* 
 /* view cube, lower right of the viewport (Bambu Studio's): faces, edges and corners pick a view; the button fits */
 .hud-br { left: auto; right: var(--sp-3); bottom: var(--sp-3); flex-direction: column; align-items: flex-end; gap: var(--sp-2); pointer-events: none; }   /* view cube over the section bar */
 .hud-br > .sect { pointer-events: auto; background: var(--paper); }
+.hint { pointer-events: auto; cursor: pointer; width: 280px; box-sizing: border-box; background: var(--paper); color: var(--ink); border: var(--bw-hair) solid var(--rule); padding: 6px 8px; font-size: var(--fs-12); line-height: 1.5; white-space: normal; }   /* the tip of the day, or what the control under the mouse does */
+.hint[hidden] { display: none; }
+.hint::before { content: attr(data-head); display: block; color: var(--ink-faint); text-transform: uppercase; letter-spacing: var(--ls-label); }
+@media (pointer: coarse) { .hint, #tipsBtn { display: none; } }   /* a finger does not hover, and a phone has no room */
 .viewcube { z-index: 3; display: flex; align-items: flex-end; gap: var(--sp-1); pointer-events: none; }
 .viewcube[hidden] { display: none; }
 .viewcube canvas { pointer-events: auto; cursor: pointer; width: 112px; height: 112px; }

@@ -38,6 +38,7 @@ import { createTriad } from './triad.js';
 import { createPlanes } from './planes.js';
 import { turnAbout as turnOrbit, yawPitchOf, offsetOf } from './orbitmath.js';
 import { createSoftGrab } from './softgrab.js';
+import { TIPS } from './tips.js';
 
 const $ = (s) => document.querySelector(s);
 const ui = { edges: true, wire: false, grid: true, ruler: false, units: 'mm', look: 'shaded', ortho: false, flat: false, color: false, mode: 'explode' };   // mode: what a drag and the right-click menu do to a part: 'explode' slides it out, 'joint' moves it on its joint // flat: a 2D drawing is open
@@ -3405,6 +3406,22 @@ const viewCube = createViewCube({ THREE, container: viewport, getCamera: () => c
 const hudBR = Object.assign(document.createElement('div'), { className: 'hud hud-br' });
 viewport.append(hudBR);
 hudBR.append(viewCube.el, $('#sectAxis'));
+// Over the view cube: what the control under the mouse does, and a tip of the day (tips.js) when nothing is. A click
+// takes the next tip. The footer's Tips button turns the box off, kept with the view preferences.
+const hint = Object.assign(document.createElement('div'), { className: 'hint' });
+hudBR.prepend(hint);
+let tipNo = Math.floor(Date.now() / 864e5);   // a new tip each day
+function hintShow(text) {
+  hint.dataset.head = text ? '' : 'Tip of the day';
+  hint.textContent = text || TIPS[tipNo % TIPS.length].replace(/\{([^}]+)\}/g, (_, l) => { const c = CMDS.find((c) => c.label === l); return c?.key ? keyLabel(c) : `${l} (no key)`; });
+}
+hint.addEventListener('click', () => { tipNo++; hintShow(); });
+ui.tips = true;
+function setTips(on) { ui.tips = on; $('#tipsBtn').classList.toggle('on', on); hint.hidden = !on; }
+$('#tipsBtn').addEventListener('click', () => {
+  setTips(!ui.tips);
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...JSON.parse(localStorage.getItem(PREFS_KEY)), tips: ui.tips })); } catch {}
+});
 // For scale: a quarter, a tennis ball, a sheet of looseleaf or a basketball beside the model, above Fit.
 // note: a build volume the model does not fit. An error note never fades on its own, so it is cleared the moment the model fits again
 let volumeNote = '';
@@ -3853,6 +3870,7 @@ const CMDS = [
   { key: 'w', label: 'Wireframe', run: () => toggle('wire', '#wireBtn'), btn: '#wireBtn', on: () => ui.wire },
   { key: 'g', label: 'Grid', run: () => toggle('grid', '#gridBtn'), btn: '#gridBtn', on: () => ui.grid },
   { key: 'g', shift: true, label: 'Ruler', run: () => toggle('ruler', '#rulerBtn'), btn: '#rulerBtn', on: () => ui.ruler },
+  { label: 'Tips', run: () => $('#tipsBtn').click(), btn: '#tipsBtn', on: () => ui.tips },
   { key: 'c', label: 'Color parts', run: () => toggle('color', '#colorBtn'), btn: '#colorBtn', on: () => ui.color },
   { key: 'k', label: 'Render (global illumination)', run: () => setRender(!rt.on), btn: '#renderBtn', on: () => rt.on },
   { key: 'o', label: 'Orthographic', run: () => setOrtho(!ui.ortho), btn: '#orthoBtn', on: () => ui.ortho },
@@ -3923,7 +3941,7 @@ function remap(c, k) {
 }
 function resetKeys() { try { localStorage.removeItem(KEYS_KEY); } catch {} applyKeys(); paintTips(); say('hotkeys back to the defaults'); }
 CMDS.push({ sep: true }, { label: 'Reset hotkeys', run: resetKeys });
-applyKeys();
+applyKeys(); hintShow();
 window.addEventListener('storage', (e) => { if (e.key === KEYS_KEY) { applyKeys(); paintTips(); } });   // remapped in another tab
 
 window.addEventListener('keydown', (e) => {
@@ -3960,7 +3978,7 @@ function commit() {
   if (s === history.list[history.i]) return;
   rerender();
   history.list.splice(history.i + 1); history.list.push(s); history.i = history.list.length - 1;
-  try { localStorage.setItem(PREFS_KEY, JSON.stringify({ look: ui.look, edges: ui.edges, wire: ui.wire, grid: ui.grid, ruler: ui.ruler, units: ui.units, scroll: ui.scroll, light: ui.light, ground: ui.ground, color: ui.color, ortho: ui.ortho, mode: ui.mode })); } catch {}
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify({ look: ui.look, edges: ui.edges, wire: ui.wire, grid: ui.grid, ruler: ui.ruler, units: ui.units, scroll: ui.scroll, light: ui.light, ground: ui.ground, color: ui.color, ortho: ui.ortho, mode: ui.mode, tips: ui.tips })); } catch {}
   saveDisplay();
 }
 // View preferences outlive the page, like the theme. Section, explode and body
@@ -3976,6 +3994,7 @@ function applyPrefs(p) {
   for (const k of ['edges', 'wire', 'grid', 'ruler', 'color']) if (typeof p?.[k] === 'boolean' && ui[k] !== p[k]) toggle(k, `#${k}Btn`);
   if (typeof p?.ortho === 'boolean' && p.ortho !== ui.ortho) setOrtho(p.ortho);
   if (p?.mode === 'joint') setMode('joint');
+  if (p?.tips === false) setTips(false);
 }
 try { applyPrefs(JSON.parse(localStorage.getItem(PREFS_KEY))); } catch {}
 // A FILE'S OWN DISPLAY SETTINGS: the look and the toggles beside it, the background, RENDER's ground and lighting. Each
@@ -4151,14 +4170,14 @@ paintTips();
 for (const el of [$('#explode'), $('#explodeSect')]) el.dataset.tip = `${el.dataset.tip ?? el.title} · ← → nudge, hold to scrub`, el.removeAttribute('title');
 document.addEventListener('pointerover', (e) => {
   const el = e.target.closest?.('[data-tip],[title]');
-  if (!el) { tip.hidden = true; return; }
+  if (!el) { tip.hidden = true; hintShow(); return; }
   if (el.title) { el.dataset.tip = el.title; el.removeAttribute('title'); }
-  tip.textContent = el.dataset.tip; tip.hidden = false;
+  tip.textContent = el.dataset.tip; tip.hidden = false; hintShow(el.dataset.tip);
   const r = el.getBoundingClientRect();
   tip.style.left = `${Math.max(8, Math.min(r.left, innerWidth - tip.offsetWidth - 8))}px`;
   tip.style.top = `${r.bottom + 6 + tip.offsetHeight > innerHeight ? r.top - 6 - tip.offsetHeight : r.bottom + 6}px`;   // above the element when there is no room under it (the footer's tips)
 });
-document.addEventListener('pointerout', (e) => { if (!e.relatedTarget?.closest?.('[data-tip],[title]')) tip.hidden = true; });
+document.addEventListener('pointerout', (e) => { if (!e.relatedTarget?.closest?.('[data-tip],[title]')) { tip.hidden = true; hintShow(); } });
 document.addEventListener('pointerdown', () => { tip.hidden = true; });
 /** A tip that follows the mouse over the canvas (a picture that can be adjusted); null hides it. */
 function cursorTip(text, e) {
