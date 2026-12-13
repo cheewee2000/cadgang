@@ -3417,7 +3417,8 @@ function hintShow(next = false, again = false) {
   if (!ui.tips) return;
   let was = {};
   try { was = (!again && JSON.parse(localStorage.getItem(TIPS_KEY))) || {}; } catch {}   // read each time: another window may have shown some
-  const { tip, state } = pickTip(was, Math.floor(Date.now() / 864e5), next);
+  const here = TIPS.filter((t) => [...t.matchAll(/\{([^}]+)\}/g)].every((m) => CMDS.some((c) => c.label === m[1])));   // not a tip about a command this page lacks (the hosted copy has no Bambu Studio)
+  const { tip, state } = pickTip(was, Math.floor(Date.now() / 864e5), next, here);
   try { localStorage.setItem(TIPS_KEY, JSON.stringify(state)); } catch {}
   if (!tip) return;
   hint.hidden = false;
