@@ -1,7 +1,7 @@
 // Tips of the day, for the box at the viewer's lower right (view.js). {A command's label} reads as that command's
 // hotkey, the person's own if they remapped it. test/tips.test.js checks every label named here is a command.
 export const TIPS = [
-  'Click this box for another tip. Hover a control and it says here what the control does. Tips in the footer hides the box.',
+  'Click this box for another tip. Tips in the footer hides the box. Hover any control to see what it does and its hotkey.',
   'Right-click anywhere for the menu of every command. Click a hotkey there, then press a new key, to make it your own.',
   '{Fit} fits the model in the window. Double-click a point on the model to centre the view on it.',
   'Shift-click parts to select several, or shift-drag a window: left to right takes the parts fully inside it, right to left every part it touches.',

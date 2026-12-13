@@ -3406,14 +3406,13 @@ const viewCube = createViewCube({ THREE, container: viewport, getCamera: () => c
 const hudBR = Object.assign(document.createElement('div'), { className: 'hud hud-br' });
 viewport.append(hudBR);
 hudBR.append(viewCube.el, $('#sectAxis'));
-// Over the view cube: what the control under the mouse does, and a tip of the day (tips.js) when nothing is. A click
-// takes the next tip. The footer's Tips button turns the box off, kept with the view preferences.
+// Over the view cube: a tip of the day (tips.js). A click takes the next tip. The footer's Tips button turns the box
+// off, kept with the view preferences.
 const hint = Object.assign(document.createElement('div'), { className: 'hint' });
 hudBR.prepend(hint);
 let tipNo = Math.floor(Date.now() / 864e5);   // a new tip each day
-function hintShow(text) {
-  hint.dataset.head = text ? '' : 'Tip of the day';
-  hint.textContent = text || TIPS[tipNo % TIPS.length].replace(/\{([^}]+)\}/g, (_, l) => { const c = CMDS.find((c) => c.label === l); return c?.key ? keyLabel(c) : `${l} (no key)`; });
+function hintShow() {
+  hint.textContent = TIPS[tipNo % TIPS.length].replace(/\{([^}]+)\}/g, (_, l) => { const c = CMDS.find((c) => c.label === l); return c?.key ? keyLabel(c) : `${l} (no key)`; });
 }
 hint.addEventListener('click', () => { tipNo++; hintShow(); });
 ui.tips = true;
@@ -4170,14 +4169,14 @@ paintTips();
 for (const el of [$('#explode'), $('#explodeSect')]) el.dataset.tip = `${el.dataset.tip ?? el.title} · ← → nudge, hold to scrub`, el.removeAttribute('title');
 document.addEventListener('pointerover', (e) => {
   const el = e.target.closest?.('[data-tip],[title]');
-  if (!el) { tip.hidden = true; hintShow(); return; }
+  if (!el) { tip.hidden = true; return; }
   if (el.title) { el.dataset.tip = el.title; el.removeAttribute('title'); }
-  tip.textContent = el.dataset.tip; tip.hidden = false; hintShow(el.dataset.tip);
+  tip.textContent = el.dataset.tip; tip.hidden = false;
   const r = el.getBoundingClientRect();
   tip.style.left = `${Math.max(8, Math.min(r.left, innerWidth - tip.offsetWidth - 8))}px`;
   tip.style.top = `${r.bottom + 6 + tip.offsetHeight > innerHeight ? r.top - 6 - tip.offsetHeight : r.bottom + 6}px`;   // above the element when there is no room under it (the footer's tips)
 });
-document.addEventListener('pointerout', (e) => { if (!e.relatedTarget?.closest?.('[data-tip],[title]')) { tip.hidden = true; hintShow(); } });
+document.addEventListener('pointerout', (e) => { if (!e.relatedTarget?.closest?.('[data-tip],[title]')) tip.hidden = true; });
 document.addEventListener('pointerdown', () => { tip.hidden = true; });
 /** A tip that follows the mouse over the canvas (a picture that can be adjusted); null hides it. */
 function cursorTip(text, e) {
