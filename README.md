@@ -92,6 +92,12 @@ Press **Drawing** with a file open. The viewer registers what is on screen and c
 
 The template is documented in [`templates/drawing/README.md`](templates/drawing/README.md); the reference set is `templates/drawing/Ultra Bench T Drawing v4.pdf` (drawn from a STEP with [stepdraw](https://github.com/cheewee2000/stepdraw) and the spec next to it), which shows every element the template uses: balloons, parts list, sections, schedules.
 
+## CNC: G-code from a drawing
+
+Ask Claude Code to cut a DXF on a small CNC mill or router. It calls `cadgang_gcode_layers` to see what the drawing holds (units, size, each layer's outlines), asks one at a time about the machine, the bit, the material and its thickness, what each layer is, how the part is held, where zero is, and the feeds, then calls `cadgang_gcode`. That writes `<drawing>.nc` and `<drawing>.toolpath.dxf` next to the drawing and opens the toolpath in the window: a layer each for the drawing, the cuts, the moves between them and the tabs, so the passes can be looked at in 3D.
+
+Each layer is a **profile** (the default: a part's outside with the bit outside the line, a hole with it inside), a **pocket** cleared in rings to its depth (a loop of the same layer inside it is an island, left standing), **drill**, **engrave** (on the line) or **skip**. Holes and pockets are cut first and outsides last; passes are equal and no deeper than the stepdown; a part cut through can keep tabs. A hole the bit's own size is plunged, and a smaller one is left out with a warning. The file is G0/G1 in mm with no arcs or cutter compensation, so GRBL, Mach3 and LinuxCNC run it; Z0 is the top of the stock. Without a spindle speed it stops (M0) for a spindle started by hand. **air** lifts every Z so the bit passes 2 mm above the stock: run that first. The bit plunges straight in (no ramping), so it must cut at its centre. `src/core/gcode.js` does the work (the offsets come from `clipper-lib`, Angus Johnson's Clipper).
+
 ## Live Claude authoring
 
 Open the **Cells** page while Claude Code builds. The page automatically follows the project folder of the Claude session currently using the CADgang MCP tools, then refreshes after every committed cell change. Claude is instructed to build one reviewable feature or part per cell and evaluate/render it before continuing, so the model appears progressively instead of only after export. The project name in the Cells header shows which session document is on screen.
@@ -169,6 +175,7 @@ src/mcp/index.js      the three MCP tools
 web/view.js           the page: loaders, bodies, section, undo, commands
 web/measure.js        snaps, edge/arc classification, face fits, dimensions
 web/dxf.js            DXF entities → line segments per layer
+src/core/gcode.js     a DXF → G-code for a CNC mill: offsets, passes, pockets, tabs, and the toolpath as a DXF
 web/markup.js         pen, arrow, note on the model; the screen snapshot
 web/orbitinput.js     trackpad: scroll rotates, pinch zooms, spin turns paper
 web/cwandt.css        CW&T design system; style.css is the page on top of it
@@ -176,7 +183,7 @@ web/drawing.js        the drawing sheet in the CW&T template: line-art views, di
 templates/drawing/    the drawing template (README) and its reference set, Ultra Bench T Drawing v4.pdf
 web/explode.js        explode vectors: along a joint's axis, a shared bore axis, off a mating plane, along a channel, out of a pocket, else radial; no collisions; the order parts come off in
 mac/main.swift        WKWebView shell, file associations, Sparkle; build.sh, release.sh, cadgang-open, the icon
-test/                 node --test: local-path rules, STEP bodies, DXF entities, explode rules, the icon; explode.harness.mjs runs the solver on a real file
+test/                 node --test: local-path rules, STEP bodies, DXF entities, G-code, explode rules, the icon; explode.harness.mjs runs the solver on a real file
 ```
 
 ## Credits
