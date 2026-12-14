@@ -99,3 +99,25 @@ test('gcode: a hole inside a pocket is still a hole, and an island in a pocket i
   const pocket = cuts(job).filter((m) => m.z === -6);
   assert.ok(!pocket.some((m) => m.x > 40 && m.x < 60 && m.y > 20 && m.y < 30), 'nothing cut on the island');
 });
+
+test('gcode: zero at another corner, and Z0 on the bed as a shop that zeros on its spoilboard has it', () => {
+  const o = { ...BASE, origin: 'lower-right', zZero: 'bottom' };
+  const job = planJob(readDrawing(PLATE), o);
+  assert.deepEqual(job.extentMm, { minX: -103, minY: -3, maxX: 3, maxY: 53 });
+  const g = writeGcode(job, o);
+  assert.match(g, /X0 Y0 is the lower-right corner of the drawing\. Z0 is the bed under the stock\./);
+  const zs = [...g.split('\n').filter((l) => !l.startsWith('(')).join('\n').matchAll(/Z(-?[\d.]+)/g)].map((m) => +m[1]);
+  assert.equal(Math.min(...zs), -0.5, 'a through cut ends 0.5 mm into the bed');
+  assert.equal(Math.max(...zs), 17, 'moves between cuts stay 5 mm above the stock');
+  assert.throws(() => planJob(readDrawing(PLATE), { ...BASE, thickness: undefined, zZero: 'bottom' }), /thickness/);
+});
+
+test('gcode: parts that overlap, or sit closer than the bit, are named; the same warning comes once with a count', () => {
+  const two = (gap) => readDrawing(dxf([...RECT(0, 0, 50, 50), ...RECT(50 + gap, 0, 100 + gap, 50)]));
+  assert.match(planJob(two(-5), BASE).warnings.join(' '), /1 pair of parts overlap/);
+  assert.match(planJob(two(4), BASE).warnings.join(' '), /1 pair of parts sit closer than the 6 mm bit/);
+  assert.doesNotMatch(planJob(two(7), BASE).warnings.join(' '), /closer|overlap/);
+  const holes = planJob(readDrawing(dxf([...RECT(0, 0, 100, 50), ...CIRCLE(20, 25, 2), ...CIRCLE(40, 25, 2)])), BASE);
+  assert.equal(holes.warnings.filter((w) => /too small/.test(w)).length, 1);
+  assert.match(holes.warnings.join(' '), /\(2 times\)/);
+});

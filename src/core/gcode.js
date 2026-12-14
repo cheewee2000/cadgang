@@ -5,11 +5,14 @@
  * through. Holes and pockets go first and the outsides last, so a part is held until its own last cut.
  *
  * The output is lines only (G0/G1, no arcs, no cutter compensation) in mm, so GRBL, Mach3 and LinuxCNC all run it.
- * X0 Y0 is a corner (or the middle) of the drawing, Z0 the top of the stock. With `air` every Z is lifted so the deepest
- * cut runs 2 mm above the stock: the way to watch a first run without cutting anything.
+ * X0 Y0 is a corner (or the middle) of the drawing. Z0 is the top of the stock, or the bed under it (`zZero: 'bottom'`,
+ * as a shop that zeros on its spoilboard has it). With `air` every Z is lifted so the deepest cut runs 2 mm above the
+ * stock: the way to watch a first run without cutting anything.
  *
- * ponytail: no ramping in (plunges straight, so the bit must cut at its centre), no V-carving, no 3D surfacing, no check
- * that two parts sit closer than the bit; add them when someone's part needs them.
+ * Parts that overlap in the drawing, or sit closer than the bit, are named in the warnings: cutting one cuts the other.
+ *
+ * ponytail: no ramping in (plunges straight, so the bit must cut at its centre), no V-carving, no 3D surfacing; add them
+ * when someone's part needs them.
  */
 import * as THREE from 'three';
 import { NURBSCurve } from '../../web/vendor/jsm/curves/NURBSCurve.js';
@@ -19,6 +22,9 @@ import { parseDxf } from '../../web/dxf.js';
 const UNITS = { 1: 25.4, 2: 304.8, 4: 1, 5: 10, 6: 1000 };   // $INSUNITS → mm
 const S = 1000;                                              // Clipper works in whole numbers: µm
 export const OPS = ['profile', 'pocket', 'drill', 'engrave', 'skip'];
+export const ORIGINS = ['lower-left', 'lower-right', 'upper-left', 'upper-right', 'center', 'drawing'];
+/** Where zero is, in words, for the file's header and the tool's answer. */
+export const zeroSaid = (o) => `X0 Y0 is ${o.origin === 'center' ? 'the middle of the drawing' : o.origin === 'drawing' ? "the drawing's own 0,0" : `the ${o.origin || 'lower-left'} corner of the drawing`}. Z0 is ${o.zZero === 'bottom' ? 'the bed under the stock' : 'the top of the stock'}.`;
 
 /** The drawing as closed loops and open lines per layer, in mm. */
 export function readDrawing(text, { units } = {}) {
@@ -51,12 +57,14 @@ export function describeDrawing(d) {
 
 /**
  * The toolpath. o: { toolDiameter, depth, stepdown, feed, plunge?, rpm?, safeZ?, thickness?, stepover?, direction?,
- * origin?, layers?: { [name]: { op, depth? } }, tabs?: { count, width, height } | false, air?, travel?: { x, y } }
+ * origin?, zZero?, layers?: { [name]: { op, depth? } }, tabs?: { count, width, height } | false, air?, travel?: { x, y } }
  */
 export function planJob(d, o) {
   const D = +o.toolDiameter, r = D / 2, warnings = [];
   if (!(D > 0)) throw new Error('toolDiameter must be more than 0 mm.');
   if (!(o.depth > 0) || !(o.stepdown > 0) || !(o.feed > 0)) throw new Error('depth, stepdown and feed must each be more than 0.');
+  if (o.zZero === 'bottom' && !(o.thickness > 0)) throw new Error('With Z0 on the bed, the stock thickness is needed.');
+  if (o.origin && !ORIGINS.includes(o.origin)) throw new Error(`origin must be one of ${ORIGINS.join(', ')}.`);
   const plunge = o.plunge ?? Math.round(o.feed / 3), safe = o.safeZ ?? 5, step = (o.stepover ?? 0.4) * D;
   const climb = o.direction === 'climb';
   const unknown = Object.keys(o.layers || {}).filter((n) => !d.layers.some((l) => l.name === n));
@@ -72,9 +80,10 @@ export function planJob(d, o) {
   }
   if (!items.length) throw new Error('Nothing to cut: every layer is skipped, or the drawing is empty.');
 
-  // X0 Y0: the drawing's lower-left corner (default), its middle, or where the drawing has it.
-  const box = bbox(items.flatMap((i) => i.pts));
-  const shift = o.origin === 'drawing' ? [0, 0] : o.origin === 'center' ? [-(box.minX + box.maxX) / 2, -(box.minY + box.maxY) / 2] : [-box.minX, -box.minY];
+  // X0 Y0: a corner of the drawing (lower-left by default), its middle, or where the drawing has it.
+  const box = bbox(items.flatMap((i) => i.pts)), corner = o.origin || 'lower-left';
+  const shift = corner === 'drawing' ? [0, 0] : corner === 'center' ? [-(box.minX + box.maxX) / 2, -(box.minY + box.maxY) / 2]
+    : [-(corner.endsWith('right') ? box.maxX : box.minX), -(corner.startsWith('upper') ? box.maxY : box.minY)];
   for (const it of items) it.pts = it.pts.map(([x, y]) => [x + shift[0], y + shift[1]]);
 
   // A loop inside an odd number of cut outlines is a hole (a pocket's outline doesn't count: a hole in a pocket is a hole).
@@ -122,6 +131,7 @@ export function planJob(d, o) {
       warnings.push(`A ${r1(dia)} mm hole on layer ${it.layer} is the bit's size, so it is drilled with the bit.`);
     } else warnings.push(`A ${r1(w)} x ${r1(h)} mm ${it.op === 'pocket' ? 'pocket' : 'hole'} on layer ${it.layer} is too small for a ${D} mm bit; left out.`);
   }
+  crowded(closed.filter((c) => c.op === 'profile' && c.level === 0), D, warnings);
   if (!tabs && o.thickness != null && features.some((f) => f.kind === 'loop' && f.outside && f.depth >= o.thickness)) {
     warnings.push('The outside cuts go through with no tabs: the part comes loose on the last pass. Hold it with screws or tape, or add tabs.');
   }
@@ -180,7 +190,7 @@ export function planJob(d, o) {
   const deepest = Math.max(...features.map((f) => f.depth));
   const count = (k, pred = () => true) => features.filter((f) => f.kind === k && pred(f)).length;
   return {
-    moves, warnings, safe, plunge, deepest, tabSpans,
+    moves, warnings: tally(warnings), safe, plunge, deepest, tabSpans,
     drawing: items.map((i) => ({ pts: i.pts, closed: i.closed })),
     extentMm: { minX: r1(ext.minX), minY: r1(ext.minY), maxX: r1(ext.maxX), maxY: r1(ext.maxY) },
     cuts: { outsides: count('loop', (f) => f.outside), holes: count('loop', (f) => !f.outside), pockets: count('pocket'), lines: count('line'), drills: count('drill') },
@@ -189,14 +199,13 @@ export function planJob(d, o) {
 
 /** The G-code text. meta: { name, version, date } for the header. */
 export function writeGcode(job, o, meta = {}) {
-  const lift = o.air ? job.deepest + 2 : 0, f = (v) => { const s = (Math.round(v * 1000) / 1000).toFixed(3).replace(/\.?0+$/, ''); return s === '-0' ? '0' : s; };
-  const where = o.origin === 'center' ? 'the middle of the drawing' : o.origin === 'drawing' ? "the drawing's own 0,0" : 'the lower-left corner of the drawing';
+  const lift = (o.air ? job.deepest + 2 : 0) + (o.zZero === 'bottom' ? +o.thickness : 0), f = (v) => { const s = (Math.round(v * 1000) / 1000).toFixed(3).replace(/\.?0+$/, ''); return s === '-0' ? '0' : s; };
   const head = [
     `(${ascii(meta.name || 'drawing')}: made by CADgang${meta.version ? ` ${meta.version}` : ''}${meta.date ? ` on ${meta.date}` : ''})`,
     `(bit: ${o.toolDiameter} mm flat end mill. deepest cut ${f(job.deepest)} mm, passes of up to ${o.stepdown} mm)`,
-    `(X0 Y0 is ${where}. Z0 is the top of the stock.)`,
+    `(${zeroSaid(o)})`,
     `(feed ${o.feed} mm/min, plunge ${job.plunge} mm/min)`,
-    ...(o.air ? [`(AIR RUN: every Z is ${f(lift)} mm higher, so nothing is cut)`] : []),
+    ...(o.air ? [`(AIR RUN: every Z is ${f(job.deepest + 2)} mm higher, so nothing is cut)`] : []),
     'G21 G90 G17 G94',
     `G0 Z${f(job.safe + lift)}`,
     ...(o.rpm ? [`M3 S${Math.round(o.rpm)}`, 'G4 P3'] : ['(start the spindle, then resume)', 'M0']),
@@ -276,6 +285,33 @@ function offset(paths, d) {
   co.Execute(out, d * S);
   return out.map((p) => p.map(({ X, Y }) => [X / S, Y / S])).filter((q) => q.length > 2 && Math.abs(area(q)) > 1e-4);
 }
+
+/** Parts that overlap, or that the bit can't pass between: each pair named once, by where it is (X0 Y0 already placed). */
+function crowded(parts, D, warnings) {
+  const C = (q) => q.map(([x, y]) => ({ X: Math.round(x * S), Y: Math.round(y * S) }));
+  const meet = (a, b) => {
+    const c = new ClipperLib.Clipper(); c.AddPaths(a, ClipperLib.PolyType.ptSubject, true); c.AddPaths(b, ClipperLib.PolyType.ptClip, true);
+    const out = new ClipperLib.Paths(); c.Execute(ClipperLib.ClipType.ctIntersection, out, ClipperLib.PolyFillType.pftNonZero, ClipperLib.PolyFillType.pftNonZero);
+    return out.reduce((n, q) => n + Math.abs(ClipperLib.Clipper.Area(q)), 0) / (S * S) > 0.01;
+  };
+  const grown = (q) => { const co = new ClipperLib.ClipperOffset(2, 0.005 * S); co.AddPath(C(q), ClipperLib.JoinType.jtRound, ClipperLib.EndType.etClosedPolygon); const out = new ClipperLib.Paths(); co.Execute(out, (D / 2 - 0.01) * S); return out; };
+  const P = parts.map((p) => ({ box: bbox(p.pts), own: [C(p.pts)], wide: null, pts: p.pts }));
+  const at = (p) => `${r1((p.box.minX + p.box.maxX) / 2)}, ${r1((p.box.minY + p.box.maxY) / 2)}`;
+  const over = [], close = [];
+  for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) {
+    const a = P[i].box, b = P[j].box;
+    if (a.maxX + D < b.minX || b.maxX + D < a.minX || a.maxY + D < b.minY || b.maxY + D < a.minY) continue;
+    if (meet(P[i].own, P[j].own)) { over.push(`${at(P[i])} and ${at(P[j])}`); continue; }
+    P[i].wide ??= grown(P[i].pts); P[j].wide ??= grown(P[j].pts);
+    if (meet(P[i].wide, P[j].wide)) close.push(`${at(P[i])} and ${at(P[j])}`);
+  }
+  const list = (v) => v.slice(0, 4).join('; ') + (v.length > 4 ? `; and ${v.length - 4} more` : '');
+  if (over.length) warnings.push(`${over.length} pair${over.length > 1 ? 's' : ''} of parts overlap in the drawing, so cutting one cuts into the other. Parts centred at (mm, from X0 Y0): ${list(over)}.`);
+  if (close.length) warnings.push(`${close.length} pair${close.length > 1 ? 's' : ''} of parts sit closer than the ${D} mm bit, so the bit takes an edge off each. Parts centred at (mm, from X0 Y0): ${list(close)}.`);
+}
+
+/** The same warning once, with how many times it came up. */
+const tally = (w) => [...w.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map())].map(([x, n]) => (n > 1 ? `${x} (${n} times)` : x));
 
 /** Tabs spread along a loop: [from, to] in mm along it, the bit's width added so each tab is `width` wide on the part. */
 function tabsOn(L, t, D, warnings) {
