@@ -57,9 +57,9 @@ if [ -n "${CADGANG_SIGN_ID:-}" ]; then
   sign "$F/XPCServices/Installer.xpc"
   sign --preserve-metadata=entitlements "$F/XPCServices/Downloader.xpc"
   sign "$F/Autoupdate"; sign "$F/Updater.app"; sign "$APP/Contents/Frameworks/Sparkle.framework"
-  # Under the hardened runtime the app loads only frameworks signed by its own team. A certificate gives every part one
-  # team; the - test has none, so there the app is let load Sparkle anyway (the real build never gets this).
-  if [ "$CADGANG_SIGN_ID" = - ]; then sign --entitlements mac/node.entitlements "$APP"; else sign "$APP"; fi
+  # Under the hardened runtime the app loads only what its own team signed. It also loads 3Dconnexion's driver for a
+  # 3D mouse, signed by theirs, so it is let load other teams' libraries (which is also what lets the - test load Sparkle).
+  sign --entitlements mac/app.entitlements "$APP"
   codesign --verify --deep --strict "$APP"
 else
   codesign --force --deep --sign - "$APP"

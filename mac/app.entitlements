@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The app under the hardened runtime (mac/build.sh with CADGANG_SIGN_ID): it loads 3Dconnexion's driver for a 3D mouse
+     (start3dMouse in mac/main.swift), which another team signed. Without this a signed build has no 3D mouse. -->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.disable-library-validation</key><true/>
+</dict>
+</plist>
