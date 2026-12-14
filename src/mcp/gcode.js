@@ -12,7 +12,8 @@ const ASK = `Before calling cadgang_gcode, ask the user, ONE question at a time 
 4. What each layer is, from cadgang_gcode_layers: cut out along its lines (profile: outsides with the bit outside the line, holes with it inside), a pocket cleared to a depth, holes to drill, lines to engrave on, or not cut (skip). How deep each goes; a cut through goes about 0.3 mm past the thickness.
 5. How the part is held. Screws or tape: no tabs. Clamps at the edges: tabs, so it isn't set loose on the last pass.
 6. Where zero is. X0 Y0: a corner of the drawing (lower-left by default; many routers home to another corner) or its middle. Z0: the top of the stock (default) or the bed under it, as shops that zero on the spoilboard do; a file made for the other one cuts the stock's thickness too deep or in the air.
-7. Feed, plunge rate, how deep each pass goes (stepdown) and the spindle speed, if it is set from the program. If they don't know, propose conservative starting numbers for their machine, material and bit, and say they are starting points to adjust by ear.`;
+7. Feed, plunge rate, how deep each pass goes (stepdown) and the spindle speed, if it is set from the program. If they don't know, propose conservative starting numbers for their machine, material and bit, and say they are starting points to adjust by ear.
+First of all, if cadgang_gcode_layers answers units: 'assumed mm', the drawing doesn't say its units: tell the user its size as mm and as inches, ask which it is, and pass units.`;
 
 export function registerGcodeTools(server, { call, ok, fail }) {
   server.registerTool(
@@ -44,7 +45,7 @@ export function registerGcodeTools(server, { call, ok, fail }) {
         thickness: z.number().positive().optional().describe('Stock thickness, mm: tells which cuts go through (they get the tabs)'),
         layers: z.record(z.object({ op: z.enum(OPS), depth: z.number().positive().optional() })).optional().describe('What each layer is, by name; a layer not named is a profile'),
         tabs: z.object({ count: z.number().int().positive().optional(), width: z.number().positive().optional(), height: z.number().positive().optional() }).optional().describe('Tabs on outsides cut through: count (4), width on the part, mm (6), height from the bottom, mm (2)'),
-        stepover: z.number().min(0.1).max(0.9).optional().describe('Pocket ring spacing, as a share of the bit diameter (0.4)'),
+        stepover: z.number().min(0.1).max(0.5).optional().describe('Pocket ring spacing, as a share of the bit diameter (0.4; above 0.5 a ridge is left)'),
         direction: z.enum(['conventional', 'climb']).optional().describe('conventional (default, kinder to a light machine) or climb'),
         origin: z.enum(ORIGINS).optional().describe("Where X0 Y0 is: a corner of the drawing (lower-left by default), its middle (center), or the drawing's own 0,0"),
         zZero: z.enum(['top', 'bottom']).optional().describe('Where Z0 is: the top of the stock (default) or the bed under it (needs thickness)'),

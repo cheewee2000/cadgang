@@ -13,6 +13,8 @@
  *
  * ponytail: no ramping in (plunges straight, so the bit must cut at its centre), no V-carving, no 3D surfacing; add them
  * when someone's part needs them.
+ * ponytail: arcs come from web/dxf.js as 72 lines to a full circle whatever the radius, so the cut runs inside the true
+ * curve by 0.1% of the radius (0.3 mm at 300 mm); give parseDxf a chord tolerance when a part needs closer.
  */
 import * as THREE from 'three';
 import { NURBSCurve } from '../../web/vendor/jsm/curves/NURBSCurve.js';
@@ -65,6 +67,8 @@ export function planJob(d, o) {
   if (!(o.depth > 0) || !(o.stepdown > 0) || !(o.feed > 0)) throw new Error('depth, stepdown and feed must each be more than 0.');
   if (o.zZero === 'bottom' && !(o.thickness > 0)) throw new Error('With Z0 on the bed, the stock thickness is needed.');
   if (o.origin && !ORIGINS.includes(o.origin)) throw new Error(`origin must be one of ${ORIGINS.join(', ')}.`);
+  // Rings further apart than the bit's radius leave a ridge down the middle of a pocket.
+  if (o.stepover != null && !(o.stepover > 0 && o.stepover <= 0.5)) throw new Error('stepover must be more than 0 and at most 0.5 of the bit: wider rings leave a ridge in the pocket.');
   const plunge = o.plunge ?? Math.round(o.feed / 3), safe = o.safeZ ?? 5, step = (o.stepover ?? 0.4) * D;
   const climb = o.direction === 'climb';
   const unknown = Object.keys(o.layers || {}).filter((n) => !d.layers.some((l) => l.name === n));
@@ -87,23 +91,29 @@ export function planJob(d, o) {
   for (const it of items) it.pts = it.pts.map(([x, y]) => [x + shift[0], y + shift[1]]);
 
   // A loop inside an odd number of cut outlines is a hole (a pocket's outline doesn't count: a hole in a pocket is a hole).
+  // A loop directly inside a pocket has the pocket's floor around it, so it is a hole whatever is cut around the pocket.
   // For a pocket, a loop of its own layer inside it is an island.
   const closed = items.filter((i) => i.closed);
   for (const c of closed) { c.pts = ccw(c.pts); c.area = area(c.pts); }
   for (const c of closed) {
     const around = closed.filter((e) => e !== c && e.area > c.area && inside(c.pts[0], e.pts));
-    c.level = around.filter((e) => e.op === 'profile').length;
+    const nearest = around.reduce((a, e) => (!a || e.area < a.area ? e : a), null);
+    c.level = nearest?.op === 'pocket' ? 1 : around.filter((e) => e.op === 'profile').length;
     c.own = around.filter((e) => e.layer === c.layer).length;
   }
 
   const tabs = o.tabs && { count: Math.max(1, Math.round(o.tabs.count ?? 4)), width: +(o.tabs.width ?? 6), height: +(o.tabs.height ?? 2) };
   const through = (depth) => o.thickness == null || depth >= o.thickness;
-  const features = [], small = [];
+  const features = [], small = [], open = {};
   for (const it of items) {
     if (it.op === 'drill') {
       if (!it.closed) { warnings.push(`An open line on layer ${it.layer} can't be drilled; left out.`); continue; }
       const b = bbox(it.pts); features.push({ kind: 'drill', at: [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2], depth: it.depth, order: 0 });
       continue;
+    }
+    if (!it.closed && it.op !== 'engrave') {   // an outline that doesn't quite close would be cut on its line, a bit's radius small
+      const e = (open[it.layer] ??= { n: 0, gap: Infinity });
+      e.n++; e.gap = Math.min(e.gap, Math.hypot(it.pts[0][0] - it.pts.at(-1)[0], it.pts[0][1] - it.pts.at(-1)[1]));
     }
     if (it.op === 'engrave' || !it.closed) { features.push({ kind: 'line', pts: it.pts, closed: it.closed, depth: it.depth, order: 1 }); continue; }
     if (it.op === 'pocket') {
@@ -130,6 +140,9 @@ export function planJob(d, o) {
       features.push({ kind: 'drill', at: [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2], depth: it.depth, order: 0 });
       warnings.push(`A ${r1(dia)} mm hole on layer ${it.layer} is the bit's size, so it is drilled with the bit.`);
     } else warnings.push(`A ${r1(w)} x ${r1(h)} mm ${it.op === 'pocket' ? 'pocket' : 'hole'} on layer ${it.layer} is too small for a ${D} mm bit; left out.`);
+  }
+  for (const [layer, e] of Object.entries(open)) {
+    warnings.push(`Layer ${layer} has ${e.n} open line${e.n > 1 ? 's' : ''}, cut on the line and not beside it. The nearest to closed has its ends ${Math.round(e.gap * 100) / 100} mm apart: if it is a part's edge, close it in the drawing.`);
   }
   crowded(closed.filter((c) => c.op === 'profile' && c.level === 0), D, warnings);
   if (!tabs && o.thickness != null && features.some((f) => f.kind === 'loop' && f.outside && f.depth >= o.thickness)) {

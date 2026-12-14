@@ -100,6 +100,28 @@ test('gcode: a hole inside a pocket is still a hole, and an island in a pocket i
   assert.ok(!pocket.some((m) => m.x > 40 && m.x < 60 && m.y > 20 && m.y < 30), 'nothing cut on the island');
 });
 
+test('gcode: a hole in a pocket is a hole even when the outline around the pocket is not cut', () => {
+  const d = readDrawing(dxf([...RECT(0, 0, 100, 60, 'outline'), ...RECT(20, 10, 80, 50, 'dado'), ...CIRCLE(50, 30, 6, 'holes')]));
+  const job = planJob(d, { ...BASE, origin: 'drawing', layers: { outline: { op: 'skip' }, dado: { op: 'pocket', depth: 4 } } });
+  assert.deepEqual(job.cuts, { outsides: 0, holes: 1, pockets: 1, lines: 0, drills: 0 });
+  const hole = cuts(job).filter((m) => m.z === -12.5);
+  assert.ok(hole.length > 10 && hole.every((m) => Math.abs(Math.hypot(m.x - 50, m.y - 30) - 3) < 0.05), 'the 12 mm hole is cut on a 3 mm radius, not 9');
+});
+
+test('gcode: the rings of a pocket reach its middle, and a stepover that would leave a ridge is refused', () => {
+  const d = readDrawing(dxf(RECT(0, 0, 27.4, 100, 'dado')));
+  const job = planJob(d, { ...BASE, depth: 3, stepover: 0.5, layers: { dado: { op: 'pocket' } } });
+  assert.ok(cuts(job).some((m) => Math.abs(m.x - 13.7) <= 3), 'the innermost ring runs within the bit radius of the centre line');
+  assert.throws(() => planJob(d, { ...BASE, depth: 3, stepover: 0.6, layers: { dado: { op: 'pocket' } } }), /at most 0.5/);
+});
+
+test('gcode: an outline that does not quite close is named in the warnings', () => {
+  const gap = dxf([...LINE(0, 0, 50, 0), ...LINE(50, 0, 50, 50), ...LINE(50, 50, 0, 50), ...LINE(0, 50, 0, 0.05)]);
+  assert.match(planJob(readDrawing(gap), BASE).warnings.join(' '), /Layer 0 has 1 open line, cut on the line.*ends 0.05 mm apart/);
+  assert.doesNotMatch(planJob(readDrawing(gap), { ...BASE, layers: { 0: { op: 'engrave' } } }).warnings.join(' '), /open line/);
+  assert.doesNotMatch(planJob(readDrawing(PLATE), BASE).warnings.join(' '), /open line/);
+});
+
 test('gcode: zero at another corner, and Z0 on the bed as a shop that zeros on its spoilboard has it', () => {
   const o = { ...BASE, origin: 'lower-right', zZero: 'bottom' };
   const job = planJob(readDrawing(PLATE), o);
