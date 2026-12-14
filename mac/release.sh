@@ -19,6 +19,21 @@ VPS=cwandt@vps52023.dreamhostps.com
 URL="https://www.experiments.cwandt.com/releases"
 
 bash mac/build.sh
+# Notarize: Apple checks the signed app, and the ticket is stapled to it so it opens offline too. Needs CADGANG_SIGN_ID
+# (see mac/build.sh) and CADGANG_NOTARY_PROFILE, a profile `xcrun notarytool store-credentials` saved in the keychain.
+# Before the commit, so a refused app stops the release here.
+if [ -n "${CADGANG_NOTARY_PROFILE:-}" ]; then
+  OUT=$(xcrun notarytool submit "$ZIP" --keychain-profile "$CADGANG_NOTARY_PROFILE" --wait --output-format json)
+  STATUS=$(node -p 'JSON.parse(process.argv[1]).status' "$OUT")
+  if [ "$STATUS" != Accepted ]; then
+    echo "notarization: $STATUS. Apple's log: xcrun notarytool log $(node -p 'JSON.parse(process.argv[1]).id' "$OUT") --keychain-profile $CADGANG_NOTARY_PROFILE"
+    git checkout package.json package-lock.json; exit 1
+  fi
+  xcrun stapler staple dist/cadgang.app
+  rm -f "$ZIP"; ditto -c -k --keepParent dist/cadgang.app "$ZIP"
+else
+  echo "warning: not notarized (no CADGANG_NOTARY_PROFILE): a Mac that downloads this zip will say it can't be verified"
+fi
 git commit -q -m "Release v$VERSION" package.json package-lock.json && git push -q
 SIG=$(mac/Sparkle/bin/sign_update "$ZIP")     # sparkle:edSignature="…" length="…"
 cat > dist/cadgang.xml <<EOF
