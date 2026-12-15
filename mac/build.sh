@@ -40,7 +40,30 @@ rsync -a --exclude /node_modules/three/examples --exclude /node_modules/three/sr
 bash mac/occt/build.sh "$RES/app/bin" >/dev/null 2>&1 || echo "warning: no native OCCT importer (brew install opencascade); the app falls back to WASM"
 # A Dock-less way in from a shell: `dist/cadgang.app/Contents/MacOS/cadgang-open file.step`.
 cp mac/cadgang-open "$APP/Contents/MacOS/cadgang-open"
-codesign --force --deep --sign - "$APP"
+# Signing. Set CADGANG_SIGN_ID to a "Developer ID Application: …" identity and every binary is signed with the hardened
+# runtime, inside out, so Apple can notarize the zip (mac/release.sh does that with CADGANG_NOTARY_PROFILE) and a Mac
+# that downloads it opens it without "can't be verified". CADGANG_SIGN_ID=- tries the same on this Mac with no certificate.
+# Unset, the ad-hoc signature as before: it runs on the Mac that built it, and macOS refuses it anywhere else.
+if [ -n "${CADGANG_SIGN_ID:-}" ]; then
+  TS=--timestamp; [ "$CADGANG_SIGN_ID" = - ] && TS=
+  sign() { codesign --force $TS --options runtime --sign "$CADGANG_SIGN_ID" "$@"; }
+  # node, OCCT's importer and its dylibs, any native module, and cadgang-open: deepest first, the app itself last.
+  { find "$RES" -type f -exec sh -c 'file -b "$1" | grep -q Mach-O' _ {} \; -print; find "$APP/Contents/MacOS" -type f ! -name cadgang; } \
+    | awk -F/ '{print NF "\t" $0}' | sort -rn | cut -f2- | while IFS= read -r f; do
+      if [ "$f" = "$RES/node" ]; then sign --entitlements mac/node.entitlements "$f"; else sign "$f"; fi
+    done
+  # Sparkle's parts in the order its documentation gives; Downloader keeps its own entitlements.
+  F="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+  sign "$F/XPCServices/Installer.xpc"
+  sign --preserve-metadata=entitlements "$F/XPCServices/Downloader.xpc"
+  sign "$F/Autoupdate"; sign "$F/Updater.app"; sign "$APP/Contents/Frameworks/Sparkle.framework"
+  # Under the hardened runtime the app loads only what its own team signed. It also loads 3Dconnexion's driver for a
+  # 3D mouse, signed by theirs, so it is let load other teams' libraries (which is also what lets the - test load Sparkle).
+  sign --entitlements mac/app.entitlements "$APP"
+  codesign --verify --deep --strict "$APP"
+else
+  codesign --force --deep --sign - "$APP"
+fi
 # Zip for sharing (ditto keeps the bundle's resource forks and signature).
 rm -f "dist/cadgang-$VERSION.zip"; ditto -c -k --keepParent "$APP" "dist/cadgang-$VERSION.zip"
 echo "built $APP ($VERSION) and dist/cadgang-$VERSION.zip"
