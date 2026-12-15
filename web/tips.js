@@ -96,6 +96,7 @@ export const TIPS = [
   'Cells, in the footer, opens what Claude is building, beside the model.',
   'A plane you added can be renamed, flipped to the other side or deleted: right-click it in the Bodies list.',
   'A DXF drawing is paper: drag and scroll pan it, and Flip turns the sheet over.',
+  'Ask Claude Code to cut a DXF on a CNC mill or router: it asks about the machine, the bit and the material, writes the G-code next to the drawing, and opens the toolpath here to look over before anything is cut.',
   'The ▾ beside the scale button also holds printer build volumes. The box\'s outline turns red when the model does not fit.',
   'Add a printer…, at the bottom of the scale menu, takes a build volume of your own.',
   'In the Mac app, CADgang → Check for Updates… looks for a new version now.',
