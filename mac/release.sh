@@ -6,11 +6,19 @@
 #
 # Needs: the Sparkle EdDSA private key in this Mac's keychain (mac/Sparkle/bin/generate_keys
 # made it; its public half is SUPublicEDKey in Info.plist), ssh to the VPS, and `gh auth`.
+# And, to sign and notarize: the Developer ID certificate and the `notary` profile in the keychain
+# (`xcrun notarytool store-credentials notary`). CADGANG_SIGN_ID and CADGANG_NOTARY_PROFILE name others.
 # The appcast lists the latest version only — every install updates to the newest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Only a release bumps the version: branches and PRs never touch it, so merges never conflict on it.
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "commit or stash first: a release starts from a clean tree"; exit 1; }
+# A release is always signed with the Developer ID and notarized: macOS refuses any other zip on a Mac that downloads it.
+# Both are looked for before the version is bumped, so a Mac that can't do them stops here with nothing changed.
+export CADGANG_SIGN_ID="${CADGANG_SIGN_ID:-Developer ID Application: CW&T Studio LLC (L6DVQR8JB9)}"
+NOTARY="${CADGANG_NOTARY_PROFILE:-notary}"
+security find-identity -v -p codesigning | grep -F "\"$CADGANG_SIGN_ID\"" >/dev/null || { echo "no \"$CADGANG_SIGN_ID\" certificate in the keychain: a release is signed with it"; exit 1; }
+xcrun notarytool history --keychain-profile "$NOTARY" >/dev/null 2>&1 || { echo "the notary profile \"$NOTARY\" doesn't answer: xcrun notarytool store-credentials $NOTARY"; exit 1; }
 npm version patch --no-git-tag-version >/dev/null
 VERSION=$(node -p "require('./package.json').version")
 NOTES="${1:-CADgang $VERSION}"
@@ -19,21 +27,17 @@ VPS=cwandt@vps52023.dreamhostps.com
 URL="https://www.experiments.cwandt.com/releases"
 
 bash mac/build.sh
-# Notarize: Apple checks the signed app, and the ticket is stapled to it so it opens offline too. Needs CADGANG_SIGN_ID
-# (see mac/build.sh) and CADGANG_NOTARY_PROFILE, a profile `xcrun notarytool store-credentials` saved in the keychain.
-# Before the commit, so a refused app stops the release here.
-if [ -n "${CADGANG_NOTARY_PROFILE:-}" ]; then
-  OUT=$(xcrun notarytool submit "$ZIP" --keychain-profile "$CADGANG_NOTARY_PROFILE" --wait --output-format json)
-  STATUS=$(node -p 'JSON.parse(process.argv[1]).status' "$OUT")
-  if [ "$STATUS" != Accepted ]; then
-    echo "notarization: $STATUS. Apple's log: xcrun notarytool log $(node -p 'JSON.parse(process.argv[1]).id' "$OUT") --keychain-profile $CADGANG_NOTARY_PROFILE"
-    git checkout package.json package-lock.json; exit 1
-  fi
-  xcrun stapler staple dist/cadgang.app
-  rm -f "$ZIP"; ditto -c -k --keepParent dist/cadgang.app "$ZIP"
-else
-  echo "warning: not notarized (no CADGANG_NOTARY_PROFILE): a Mac that downloads this zip will say it can't be verified"
+# Notarize: Apple checks the signed app, and the ticket is stapled to it so it opens offline too. Before the commit, so
+# an app that Apple or Gatekeeper refuses stops the release here.
+OUT=$(xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY" --wait --output-format json)
+STATUS=$(node -p 'JSON.parse(process.argv[1]).status' "$OUT")
+if [ "$STATUS" != Accepted ]; then
+  echo "notarization: $STATUS. Apple's log: xcrun notarytool log $(node -p 'JSON.parse(process.argv[1]).id' "$OUT") --keychain-profile $NOTARY"
+  git checkout package.json package-lock.json; exit 1
 fi
+xcrun stapler staple dist/cadgang.app
+spctl -a -t exec dist/cadgang.app || { echo "Gatekeeper refuses the notarized app"; git checkout package.json package-lock.json; exit 1; }
+rm -f "$ZIP"; ditto -c -k --keepParent dist/cadgang.app "$ZIP"
 git commit -q -m "Release v$VERSION" package.json package-lock.json && git push -q
 SIG=$(mac/Sparkle/bin/sign_update "$ZIP")     # sparkle:edSignature="…" length="…"
 cat > dist/cadgang.xml <<EOF
