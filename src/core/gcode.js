@@ -20,6 +20,7 @@ import * as THREE from 'three';
 import { NURBSCurve } from '../../web/vendor/jsm/curves/NURBSCurve.js';
 import ClipperLib from 'clipper-lib';
 import { parseDxf } from '../../web/dxf.js';
+import { chain } from '../../web/thickness.js';
 
 const UNITS = { 1: 25.4, 2: 304.8, 4: 1, 5: 10, 6: 1000 };   // $INSUNITS → mm
 const S = 1000;                                              // Clipper works in whole numbers: µm
@@ -258,37 +259,6 @@ export function previewDxf(job) {
 }
 
 // ---- geometry
-
-/** Segments → paths: chains from loose ends first, then the loops that are left. Ends within 0.01 mm meet. */
-function chain(segs, tol = 0.01) {
-  const nodes = [], grid = new Map(), cell = (v) => Math.round(v / tol);
-  const node = ([x, y]) => {
-    const cx = cell(x), cy = cell(y);
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const n of grid.get(`${cx + dx},${cy + dy}`) || []) if (Math.hypot(nodes[n].p[0] - x, nodes[n].p[1] - y) <= tol) return n;
-    const n = nodes.push({ p: [x, y], edges: [] }) - 1, k = `${cx},${cy}`;
-    (grid.get(k) || grid.set(k, []).get(k)).push(n);
-    return n;
-  };
-  const edges = [];
-  for (const [a, b] of segs) {
-    const na = node(a), nb = node(b);
-    if (na === nb) continue;
-    const e = edges.push({ a: na, b: nb, used: false }) - 1; nodes[na].edges.push(e); nodes[nb].edges.push(e);
-  }
-  const free = (n) => nodes[n].edges.find((i) => !edges[i].used);
-  const walk = (start) => {
-    const ids = [start]; let at = start, e;
-    while ((e = free(at)) !== undefined) { edges[e].used = true; at = edges[e].a === at ? edges[e].b : edges[e].a; ids.push(at); if (at === start) break; }
-    return ids;
-  };
-  const out = [], add = (ids) => {
-    const closed = ids.length > 3 && ids[0] === ids.at(-1), pts = (closed ? ids.slice(0, -1) : ids).map((i) => nodes[i].p);
-    if (pts.length >= 2) out.push({ pts, closed });
-  };
-  for (let n = 0; n < nodes.length; n++) if (nodes[n].edges.length % 2) while (free(n) !== undefined) add(walk(n));
-  for (let n = 0; n < nodes.length; n++) while (free(n) !== undefined) add(walk(n));
-  return out;
-}
 
 /** Closed paths grown (d > 0) or shrunk by d mm, round at the corners as a bit leaves them. Outer loops anticlockwise. */
 function offset(paths, d) {

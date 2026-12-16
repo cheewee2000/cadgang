@@ -356,6 +356,9 @@ footer > * { white-space: nowrap; }
 .bodies .body-edit { flex: none; opacity: 0; cursor: pointer; padding: 0 2px; }
 .bodies label:hover .body-edit { opacity: 0.6; }
 .bodies .body-edit:hover { opacity: 1; text-decoration: none; }
+.bodies .thick-word { flex: none; font-size: 10px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--ink-soft); height: auto; min-width: 0; padding: 0; border: 0; text-decoration: underline dotted; text-underline-offset: 2px; }   /* a drawing's layer: its thickness, click to type one */
+.bodies .thick-word:hover { color: var(--ink); background: none; }
+.bodies .thick-input { width: 6.5em; flex: none; }
 .bodies .body-rename { font: inherit; font-size: var(--fs-12); width: 12em; height: 18px; padding: 0 3px; }
 
 /* Selection: rows, the action bar, and the shift-drag window */
