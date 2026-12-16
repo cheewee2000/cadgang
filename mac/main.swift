@@ -14,7 +14,9 @@ import Sparkle
 
 let PORT = 4477
 let BASE = URL(string: "http://127.0.0.1:\(PORT)")!
-let EXTS = ["step", "stp", "iges", "igs", "brep", "stl", "obj", "ply", "3mf", "gltf", "glb", "fbx", "dxf", "cadgang"]
+let EXTS = ["step", "stp", "iges", "igs", "brep", "stl", "obj", "ply", "3mf", "gltf", "glb", "fbx", "dxf", "ai", "cadgang"]
+/// What the Default button takes over: every type above but Illustrator's own, which CADgang opens and Illustrator edits.
+let DEFAULT_EXTS = EXTS.filter { $0 != "ai" }
 
 /// Files dropped ANYWHERE in the window (toolbar, canvas) open like a Finder
 /// double-click. Left to WebKit, a file drop outside the page's own drop zone did nothing.
@@ -315,7 +317,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     /// call per type; the page gets a one-line verdict.
     func makeDefaultViewer() {
         let group = DispatchGroup(); var failed: [String] = []
-        for ext in EXTS {
+        for ext in DEFAULT_EXTS {
             // Every type claiming the extension: another app's own 3MF type, the public one, a dynamic one.
             let types = UTType.types(tag: ext, tagClass: .filenameExtension, conformingTo: nil)
             if types.isEmpty { failed.append(ext); continue }
@@ -327,7 +329,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             group.enter(); sub.notify(queue: .main) { if ok == 0 { failed.append(ext) }; group.leave() }
         }
         group.notify(queue: .main) {
-            let msg = failed.isEmpty ? "CADgang is now the default app for \(EXTS.count) CAD file types"
+            let msg = failed.isEmpty ? "CADgang is now the default app for \(DEFAULT_EXTS.count) CAD file types"
                                      : "Could not take over: \(failed.joined(separator: ", "))"
             let json = String(data: try! JSONSerialization.data(withJSONObject: [msg, !failed.isEmpty]), encoding: .utf8)!
             self.keyWeb.evaluateJavaScript("window.cadgangNotify && cadgangNotify(...\(json))")
