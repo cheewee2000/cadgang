@@ -11,7 +11,7 @@ import path from 'node:path';
 
 const TOKEN_FILE = path.join(os.homedir(), '.cadgang', 'gang_token');
 const MAX_FILE = 95 << 20;   // cadgang.com refuses files over 95 MB
-const VIEWED = /\.(step|stp|iges|igs|brep|stl|obj|ply|3mf|gltf|glb|fbx|dxf|cadgang)$/i;   // what the viewer opens (web/view.html's accept list): no other file on the Mac is posted
+const VIEWED = /\.(step|stp|iges|igs|brep|stl|obj|ply|3mf|gltf|glb|fbx|dxf|ai|cadgang)$/i;   // what the viewer opens (web/view.html's accept list): no other file on the Mac is posted
 const saved = () => { try { return fsSync.readFileSync(TOKEN_FILE, 'utf8').split('\n').map((l) => l.trim()); } catch { return []; } };
 export const gangToken = () => saved()[0] || '';
 // The site the token came from (a laptop copy of cadgang.com writes its own address), else cadgang.com.

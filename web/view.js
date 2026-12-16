@@ -22,6 +22,7 @@ import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { attachOrbitInput } from './orbitinput.js';
 import { createMarkup } from './markup.js';
 import { parseDxf } from './dxf.js';
+import { parseAi, aiNote } from './ai.js';
 import { creaseEdges } from './edges.js';
 import { explodeOffsets, radialOffsets, cylinders } from './explode.js';
 import { normalizeJoint, solvePoses, sweepJoints, valueRange, clampValue, pitchFor, turns, eulerOf, planeAxes, JOINT_LABEL } from './joints.js';
@@ -130,7 +131,7 @@ const partColor = (i) => new THREE.Color().setHSL((i * 0.618034) % 1, 0.6, 0.5);
 function styleMesh(m) {
   const i = model.children.indexOf(m);
   if (m.isLine) {   // a drawing keeps its ink unless coloured by layer
-    m.material.color.set(ui.color ? partColor(i) : inkColor());
+    m.material.color.copy(ui.color ? partColor(i) : lineColor(m.userData.color));
     m.material.clippingPlanes = section.axis && bbox ? [section.plane] : [];
     return;
   }
@@ -214,7 +215,7 @@ function clearModel() {
     g.clear();
   }
   bbox = null;
-  sources = []; lights = [];
+  sources = []; lights = []; loadNotes = [];
   joints = []; renderJoints();
   states = []; renderStates();
   selected.clear(); paintSelection();
@@ -343,20 +344,29 @@ function addMesh(geo, { edgeLines, faces, flat = false, name = '', file = '', pa
   return m;
 }
 
-/** A DXF layer: line segments in the page's ink. Measure, markup and section see it like a body. */
-function addLines(positions, name) {
+/** A drawing's layer: line segments in the page's ink (a DXF), or in the file's own colour (an .ai). Measure, markup and section see it like a body. */
+function addLines(positions, name, color = null) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   const l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: inkColor() }));
   l.userData.name = name;
+  l.userData.color = color;
   model.add(l);
   styleMesh(l);
 }
 const inkColor = () => (document.documentElement.dataset.theme === 'dark' ? 0xffffff : 0x000000);
-const addPart = (p, name) => (p.lines ? addLines(p.lines, p.name || name) : addMesh(p.geo, { ...p, name: p.name || name, file: name }));
+/** A line in the file's own colour [r, g, b], moved off the paper's when it would not show: black is the ink, white is grey, a deep blue is lighter on dark. */
+function lineColor(rgb) {
+  if (!rgb || Math.max(...rgb) < 0.2) return new THREE.Color(inkColor());
+  const lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2], k = Math.min(1, 0.6 / lum), up = inkColor() && lum < 0.35 ? (0.35 - lum) / (1 - lum) : 0;
+  return new THREE.Color().setRGB(...rgb.map((c) => c * k + (1 - c * k) * up), THREE.SRGBColorSpace);
+}
+const addPart = (p, name) => (p.lines ? addLines(p.lines, p.name || name, p.color) : addMesh(p.geo, { ...p, name: p.name || name, file: name }));
+let loadNotes = [];   // what the files on screen hold that is not drawn (parseMesh's note), said under the Bodies list: the status line is overwritten and, on a laptop, too short
 /** Add one file's parts. A part the file says stays on another (rides: a PCB's parts, pads and silk on its board)
  *  is tied to that body: EXPLODE moves it with its carrier and never on its own (applyExplode, movers). */
 function addParts(parts, name) {
+  if (parts.note) loadNotes.push(parts.note);
   const made = parts.map((p) => addPart(p, name));
   parts.forEach((p, i) => { if (p.rides != null && p.rides !== i && made[i] && made[p.rides]) made[i].userData.carrier = made[p.rides]; });
 }
@@ -589,6 +599,7 @@ function listBodies() {
     syncRows();   // body ticks on, group ticks full (not half)
   });
   panel.querySelector('.bodies-tools').prepend(all);   // in the header, beside the fold button
+  if (loadNotes.length) panel.append(Object.assign(document.createElement('div'), { className: 'bodies-note', textContent: loadNotes.join(' · ') }));
   paintPlaneRows();
   syncRows();
   paintRows();
@@ -2581,10 +2592,14 @@ function stlName(buffer) {
 async function parseMesh(ext, buffer, name, beside = '') {   // beside: where a .gltf's own files (its .bin, its pictures) are fetched from
   if (ext === 'dxf') {
     const { parts, skipped } = parseDxf(new TextDecoder().decode(buffer), { THREE, NURBSCurve });
-    const n = Object.values(skipped).reduce((a, b) => a + b, 0);
-    if (n) say(`${name}: ${n} ${Object.keys(skipped).join('/')} entit${n === 1 ? 'y' : 'ies'} not drawn`);
     if (!parts.length) throw new Error('no drawable entities');
+    if (Object.keys(skipped).length) parts.note = `Not drawn: ${Object.entries(skipped).map(([k, c]) => `${c} ${k}`).join(', ')}`;
     return parts;
+  }
+  if (ext === 'ai') {
+    const art = parseAi(buffer), note = aiNote(art);
+    if (!art.parts.length) throw new Error(note);
+    return Object.assign(art.parts, { note });
   }
   const loader = loaders[ext]();
   if (ext === 'stl') return [{ geo: loader.parse(buffer), flat: true, name: stlName(buffer) }];
