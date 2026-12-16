@@ -1,6 +1,6 @@
 # CADgang
 
-A CAD viewer and markup tool. Open a STEP, IGES, BREP, STL, OBJ, PLY, 3MF, glTF, GLB, FBX or DXF file, cut it, measure it, draw on it. The markups are anchored on the model and Claude Code can see them over MCP, so "the edge I circled" means something. Runs as a web page or as a Mac app that updates itself.
+A CAD viewer and markup tool. Open a STEP, IGES, BREP, STL, OBJ, PLY, 3MF, glTF, GLB, FBX, DXF or Adobe Illustrator file, cut it, measure it, draw on it. The markups are anchored on the model and Claude Code can see them over MCP, so "the edge I circled" means something. Runs as a web page or as a Mac app that updates itself.
 
 https://github.com/user-attachments/assets/f583641c-d38d-479c-90d7-e1cd38e5bf87
 
@@ -38,7 +38,7 @@ No build step; the page is plain ES modules. `CADGANG_PORT` picks the port, `CAD
 
 ## Tools
 
-- **Bodies** panel: one row per STEP body or DXF layer. Tick to hide, click a name to solo, shift-click names to add them to the selection (SHOW ALL brings everything back), **✎ (or right-click a part → Rename…) to rename it**. A rename is a label: it shows in the panel, the Joints panel and menus and is what Claude sees, but joints, marks and saved explode edits keep pointing at the part by its file name, so nothing breaks. It is saved with the file and in `.cadgang` projects. **Explode** slides bodies apart. A pin or bearing coaxial with a bore moves along the shared axis, parts mated on a plane separate perpendicular to it, a part between walls slides along the channel, a part in a pocket leaves by the open axis, anything loose goes out from the centre, and nothing travels through another body. The vectors solve on load up to 300k triangles; above that, press **Solve** next to the slider. **Color** gives each a hue.
+- **Bodies** panel: one row per STEP body, DXF layer or Illustrator colour. Tick to hide, click a name to solo, shift-click names to add them to the selection (SHOW ALL brings everything back), **✎ (or right-click a part → Rename…) to rename it**. A rename is a label: it shows in the panel, the Joints panel and menus and is what Claude sees, but joints, marks and saved explode edits keep pointing at the part by its file name, so nothing breaks. It is saved with the file and in `.cadgang` projects. **Explode** slides bodies apart. A pin or bearing coaxial with a bore moves along the shared axis, parts mated on a plane separate perpendicular to it, a part between walls slides along the channel, a part in a pocket leaves by the open axis, anything loose goes out from the centre, and nothing travels through another body. The vectors solve on load up to 300k triangles; above that, press **Solve** next to the slider. **Color** gives each a hue.
 - **Select several parts** and act on them together. **Shift-click** a part (or shift-click names in the Bodies list) to add it to the selection; **shift-drag** a window: left→right takes the parts fully inside it, right→left (dashed) every part it touches. A plain click selects one part, a click on nothing clears. The bar over the viewport then hides, shows, isolates (**Only**) or gives all of them one **Material**; `H` hides the selection, `⇧H` shows everything, `Esc` clears. Panning is right-drag or shift-scroll (shift-drag pans only while a markup or measure tool is on).
 - **Bodies tree**: rows sit in folders by assembly (STEP products, glTF nodes); a crowded folder gathers like-named bodies (every copy of one capacitor), repeated names get `_1`, `_2`, and a row reads `name · material` when the file names the material; ◐ makes a row or a folder transparent.
 - **Bodies rows** are one line each: a name too long for the panel ends in … and its tip has it whole. Material, finish and colour sit in columns as wide as their longest word, the same place on every row, and are never cut; as the panel narrows the space between them shrinks first, then the names give way.
@@ -70,6 +70,8 @@ No build step; the page is plain ES modules. `CADGANG_PORT` picks the port, `CAD
 - **Scale reference**, the button beside Fit (small, medium and large shapes): shows a thing of known size at its real size, beside the model on its left (the sheet of paper lies centred under it): a **US quarter** (24.26 mm), a **tennis ball** (67 mm), a sheet of **looseleaf** (8½ × 11 in, college ruled, three holes) or a **basketball** (size 7, 239 mm). The button turns it on and off, its ▾ picks which; Fit takes it in. It is never part of the model: no pick, measure, weight or explode. Kept in this browser.
 - **Printer build volumes**, in the same ▾ menu: a see-through box of the printable width × depth × height, standing on the grid round the model and named at its top: Bambu Lab A1 mini (180³); **X1C, P1S…** (256³: A1, P1S, P1P, P2S, X1C and X1E, listed in its tip); H2S (340 × 320 × 340); H2D (300 × 320 × 325, what both nozzles reach, as its tip says); Prusa XL (360³). **Add a printer…** at the bottom takes a name and width × depth × height in mm for one of your own; × removes it. Yours are kept in this browser. Its outline turns red, and the status line says so, when the model does not fit (turned a quarter on the plate counts).
 - **DXF** drawings are paper: drag and scroll pan, two-finger spin turns in 90° steps (`[` `]` on a keyboard), **Flip** turns the sheet over. Lines, polylines with bulges, circles, arcs, ellipses, splines and block inserts are drawn; text, dimensions and hatches are skipped and counted.
+- **Illustrator** (`.ai`) artwork opens like a DXF, at true size, with each colour as its own layer, drawn in that colour: in a laser file, black to cut and blue to engrave. A stroke is its centre line, a fill its outline (`Black fill` is a layer apart from `Black`), white shapes included, in grey. A spot colour keeps its name. Live text and images are skipped and counted; hidden layers stay hidden. Several artboards lie side by side. It reads the PDF that Illustrator saves inside the file, so one saved without **Create PDF Compatible File** says so. **Default** leaves `.ai` with Illustrator.
+- **Thickness**: a DXF layer or an Illustrator colour can be a sheet. Click `flat` in its row in Bodies (or right-click a sheet → **Thickness…**) and type `1/4"`, `6 mm` or `0.25 in`; a number alone is in the footer's units, and nothing makes it flat again. Its closed outlines become a solid, an outline inside another a hole, so it takes a material, a weight, a section and measurements like any part. It grows down from the drawing, so engraving lines on another layer lie on its top face. With several layers selected, they all get it. It is kept with the file, so a drawing saved again in Illustrator comes back with its thicknesses. Lines that close no outline have no thickness, and shapes that cross are drawn but their weight is a guess: the foot of Bodies says so.
 - A file opened by path reloads in place when it changes on disk (export again from your CAD; the camera stays).
 - `?open=/abs/a.step|/abs/b.stl`, `?section=z:0.3`, `?explode=0.4` set the viewer from a URL.
 
@@ -175,6 +177,8 @@ src/mcp/index.js      the three MCP tools
 web/view.js           the page: loaders, bodies, section, undo, commands
 web/measure.js        snaps, edge/arc classification, face fits, dimensions
 web/dxf.js            DXF entities → line segments per layer
+web/ai.js             Illustrator .ai (the PDF inside it) → line segments per colour
+web/thickness.js      a drawing's layer + a thickness → a solid sheet with its holes; a typed length → mm; segments → outlines (G-code uses it too)
 src/core/gcode.js     a DXF → G-code for a CNC mill: offsets, passes, pockets, tabs, and the toolpath as a DXF
 web/markup.js         pen, arrow, note on the model; the screen snapshot
 web/orbitinput.js     trackpad: scroll rotates, pinch zooms, spin turns paper
@@ -183,7 +187,7 @@ web/drawing.js        the drawing sheet in the CW&T template: line-art views, di
 templates/drawing/    the drawing template (README) and its reference set, Ultra Bench T Drawing v4.pdf
 web/explode.js        explode vectors: along a joint's axis, a shared bore axis, off a mating plane, along a channel, out of a pocket, else radial; no collisions; the order parts come off in
 mac/main.swift        WKWebView shell, file associations, Sparkle; build.sh, release.sh, cadgang-open, the icon
-test/                 node --test: local-path rules, STEP bodies, DXF entities, G-code, explode rules, the icon; explode.harness.mjs runs the solver on a real file
+test/                 node --test: local-path rules, STEP bodies, DXF entities, Illustrator files, layer thickness, G-code, explode rules, the icon; explode.harness.mjs runs the solver on a real file
 ```
 
 ## Credits

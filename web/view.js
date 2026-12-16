@@ -22,6 +22,8 @@ import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { attachOrbitInput } from './orbitinput.js';
 import { createMarkup } from './markup.js';
 import { parseDxf } from './dxf.js';
+import { parseAi, aiNote } from './ai.js';
+import { parseLength, thicken } from './thickness.js';
 import { creaseEdges } from './edges.js';
 import { explodeOffsets, radialOffsets, cylinders } from './explode.js';
 import { normalizeJoint, solvePoses, sweepJoints, valueRange, clampValue, pitchFor, turns, eulerOf, planeAxes, JOINT_LABEL } from './joints.js';
@@ -130,7 +132,7 @@ const partColor = (i) => new THREE.Color().setHSL((i * 0.618034) % 1, 0.6, 0.5);
 function styleMesh(m) {
   const i = model.children.indexOf(m);
   if (m.isLine) {   // a drawing keeps its ink unless coloured by layer
-    m.material.color.set(ui.color ? partColor(i) : inkColor());
+    m.material.color.copy(ui.color ? partColor(i) : lineColor(m.userData.color));
     m.material.clippingPlanes = section.axis && bbox ? [section.plane] : [];
     return;
   }
@@ -158,6 +160,7 @@ function styleMesh(m) {
     const lines = ui.wire && !!m.userData.edges;
     mat.wireframe = ui.wire && !lines;
     if (lines) Object.assign(mat, { colorWrite: false, depthWrite: false });   // still there to pick, hover and measure
+    if (m.userData.layer) Object.assign(mat, { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });   // the other layers' lines lie on its top face: they win
     mat.clippingPlanes = section.axis && bbox ? [section.plane] : [];
     return mat;
   });
@@ -214,7 +217,7 @@ function clearModel() {
     g.clear();
   }
   bbox = null;
-  sources = []; lights = [];
+  sources = []; lights = []; loadNotes = []; thickSaid = '';
   joints = []; renderJoints();
   states = []; renderStates();
   selected.clear(); paintSelection();
@@ -343,20 +346,31 @@ function addMesh(geo, { edgeLines, faces, flat = false, name = '', file = '', pa
   return m;
 }
 
-/** A DXF layer: line segments in the page's ink. Measure, markup and section see it like a body. */
-function addLines(positions, name) {
+/** A drawing's layer: line segments in the page's ink (a DXF), or in the file's own colour (an .ai). Measure, markup and section see it like a body. */
+function addLines(positions, name, color = null, file = '') {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   const l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: inkColor() }));
   l.userData.name = name;
+  l.userData.file = file;
+  l.userData.color = color;
+  l.renderOrder = 1;   // over the top face of a layer with a thickness, which is in the same plane
   model.add(l);
   styleMesh(l);
 }
 const inkColor = () => (document.documentElement.dataset.theme === 'dark' ? 0xffffff : 0x000000);
-const addPart = (p, name) => (p.lines ? addLines(p.lines, p.name || name) : addMesh(p.geo, { ...p, name: p.name || name, file: name }));
+/** A line in the file's own colour [r, g, b], moved off the paper's when it would not show: black is the ink, white is grey, a deep blue is lighter on dark. */
+function lineColor(rgb) {
+  if (!rgb || Math.max(...rgb) < 0.2) return new THREE.Color(inkColor());
+  const lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2], k = Math.min(1, 0.6 / lum), up = inkColor() && lum < 0.35 ? (0.35 - lum) / (1 - lum) : 0;
+  return new THREE.Color().setRGB(...rgb.map((c) => c * k + (1 - c * k) * up), THREE.SRGBColorSpace);
+}
+const addPart = (p, name) => (p.lines ? addLines(p.lines, p.name || name, p.color, name) : addMesh(p.geo, { ...p, name: p.name || name, file: name }));
+let loadNotes = [];   // what the files on screen hold that is not drawn (parseMesh's note), said under the Bodies list: the status line is overwritten and, on a laptop, too short
 /** Add one file's parts. A part the file says stays on another (rides: a PCB's parts, pads and silk on its board)
  *  is tied to that body: EXPLODE moves it with its carrier and never on its own (applyExplode, movers). */
 function addParts(parts, name) {
+  if (parts.note) loadNotes.push(parts.note);
   const made = parts.map((p) => addPart(p, name));
   parts.forEach((p, i) => { if (p.rides != null && p.rides !== i && made[i] && made[p.rides]) made[i].userData.carrier = made[p.rides]; });
 }
@@ -368,6 +382,105 @@ function placePart(p, { at = [0, 0, 0], rot = [0, 0, 0] }) {
   p.geo?.applyMatrix4(m);
   for (const a of [p.lines, p.edgeLines]) if (a) new THREE.BufferAttribute(a, 3).applyMatrix4(m);
 }
+
+// THICKNESS: a drawing's layer (DXF, .ai) as a sheet. Its closed outlines become a solid (thickness.js) that takes the layer's
+// place in the model, so it has a material, a weight, a section and measurable faces like any body; no thickness puts the
+// lines back. userData.layer keeps the lines, in the file's frame. Saved with the file by layer name (parts '@thick'), so a
+// drawing saved again in Illustrator comes back with its thicknesses, and in projects and undo (snap).
+const isLayer = (m) => m.isLine || !!m.userData.layer;
+const thickOf = (m) => m.userData.layer?.mm ?? 0;
+const thickWord = (m) => { const mm = thickOf(m); return !mm ? 'flat' : ui.units === 'in' ? `${+(mm / 25.4).toFixed(4)} in` : `${+mm.toFixed(3)} mm`; };
+let thickSaid = '';   // why the last thickness asked for was not made, under the Bodies list
+/** One layer's body for another, in its place: solid when mm > 0, its lines when 0. Returns why not, if it can't. */
+function swapLayer(m, mm) {
+  const u = m.userData, turn = new THREE.Matrix4().makeRotationFromQuaternion(rot), turned = rot.w < 1 - 1e-9;
+  const put = (a) => { if (turned) new THREE.BufferAttribute(a, 3).applyMatrix4(turn); return a; };
+  let lines = u.layer?.lines ?? m.geometry.getAttribute('position').array;
+  if (!u.layer && turned) new THREE.BufferAttribute(lines = lines.slice(), 3).applyMatrix4(turn.clone().invert());
+  const solid = mm > 0 ? thicken(lines, mm) : null;
+  if (solid?.error) return solid.error;
+  // the file's own numbers again: an attached drawing's are kept for its next reload (attachedParts)
+  if (!u.layer && turned) { const own = m.geometry.getAttribute('position').array; own.set(lines); lines = own; }
+  const i = model.children.indexOf(m);
+  highlightBody(null);
+  model.remove(m);
+  if (u.edges) { edges.remove(u.edges); u.edges.geometry.dispose(); }
+  u.sil?.line?.geometry.dispose();
+  m.geometry.dispose(); eachMat(m, (x) => x.dispose());
+  const color = u.layer ? u.layer.color : u.color;
+  if (solid) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(put(solid.positions), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(put(solid.normals), 3));
+    // black lines are ink, not a black part
+    addMesh(geo, { edgeLines: put(solid.edges), faces: solid.faces, name: u.name, file: u.file, color: color && Math.max(...color) >= 0.2 ? color : null });
+  } else addLines(put(lines.slice()), u.name, color, u.file);
+  const n = model.children.pop();
+  model.children.splice(i, 0, n);   // visibility, colours and undo go by a body's place in the list
+  if (solid) n.userData.layer = { mm, lines, color, open: solid.open, tangled: solid.tangled };
+  for (const k of ['label', 'axis', 'pull', 'exTo', 'place', 'fixStage', 'rides', 'carrier']) if (u[k] != null) n.userData[k] = u[k];
+  for (const o of model.children) if (o.userData.carrier === m) o.userData.carrier = n;
+  if (selected.delete(m)) selected.add(n);
+  n.geometry.computeBoundingBox();
+  n.visible = m.visible; if (n.userData.edges) n.userData.edges.visible = m.visible;
+  n.userData.ghost = u.ghost && !n.isLine;
+  styleMesh(n);
+  return '';
+}
+/** Give layers their thickness: [[layer, mm], …]. A drawing that stops being flat turns to show it (not when `still`: a reload keeps the camera). */
+function setThickness(list, { still = false } = {}) {
+  const no = [];
+  let some = false;
+  for (const [m, mm] of list) {
+    if (Math.abs(thickOf(m) - mm) < 1e-6) continue;
+    const why = swapLayer(m, mm);
+    if (why) no.push(`${nameOf(m)} stays flat: ${why}`); else some = true;
+  }
+  thickSaid = no.join(' · ');
+  if (some) {
+    const flat = ui.flat;
+    bbox = new THREE.Box3(); for (const m of model.children) bbox.union(m.geometry.boundingBox ?? (m.geometry.computeBoundingBox(), m.geometry.boundingBox));
+    modelFacts(bbox.getSize(new THREE.Vector3()));
+    placeGrid(); scaleRef.place(); planes.render();
+    if (ui.flat ? !flat : flat && !still) { setView(ui.flat ? 3 : 7); fit(); }
+  }
+  listBodies();
+  if (!some) return;
+  applyExplode(); warmRays(); setupSection(); paintSelection();
+  measure.invalidate(); saveParts(); rerender();
+  setTimeout(postBodies, 600); postSnapshot();
+}
+/** What the Bodies list says under itself about the layers with a thickness. */
+const thickNotes = () => [thickSaid, ...model.children.flatMap((m) => {
+  const { open = 0, tangled = 0 } = m.userData.layer ?? {};
+  return [open && `${nameOf(m)}: ${open} open line${open > 1 ? 's have' : ' has'} no thickness`, tangled && `${nameOf(m)}: ${tangled} shape${tangled > 1 ? 's' : ''} cross each other or themselves, so the solid and its weight are a guess`];
+})].filter(Boolean);
+/** Type a layer's thickness in its row; with more layers selected, it is theirs too. */
+function startThickness(m) {
+  const all = () => (selected.has(m) && selected.size > 1 ? [...selected].filter(isLayer) : [m]);
+  const give = (text) => {
+    const mm = parseLength(text, ui.units);
+    if (mm == null) { thickSaid = `“${text}” is not a thickness: type 1/4", 6 mm or 0.25 in, or nothing for flat`; listBodies(); return; }
+    setThickness(all().map((x) => [x, mm])); commit();
+  };
+  const el = [...document.querySelectorAll('#bodies .thick-word')].find((e) => e._body === m);
+  if (!el || el.offsetParent === null) {   // not in the list (a folded panel): ask
+    const v = prompt(`Thickness of ${nameOf(m)} (1/4", 6 mm; empty: flat)`, thickOf(m) ? thickWord(m) : '');
+    if (v != null) give(v);
+    return;
+  }
+  const input = Object.assign(document.createElement('input'), { type: 'text', value: thickOf(m) ? thickWord(m) : '', placeholder: '1/4" 6 mm', className: 'body-rename thick-input' });
+  const was = input.value;
+  let done = false;
+  const finish = (ok) => { if (done) return; done = true; const v = input.value; input.replaceWith(el); if (ok && v !== was) give(v); };
+  for (const t of ['click', 'pointerdown', 'dblclick']) input.addEventListener(t, (e) => e.stopPropagation());
+  input.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); });
+  input.addEventListener('blur', () => finish(true));
+  el.replaceWith(input);
+  input.focus(); input.select();
+}
+const thickState = () => Object.fromEntries([...bodyKeys()].filter(([m]) => thickOf(m)).map(([m, k]) => [k, +thickOf(m).toFixed(6)]));
+const applyThick = (map, how) => { const keys = bodyKeys(); setThickness(model.children.filter(isLayer).map((m) => [m, map[keys.get(m)] ?? 0]), how); };
 
 // ------------------------------------------------------------------- bodies
 //
@@ -577,7 +690,9 @@ function listBodies() {
       edit.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); startRename(m); });
       const tag = Object.assign(document.createElement('span'), { className: 'mat-tag' }); tag._body = m;   // material · finish · colour (paintFinishes)
       tag.append(pick, Object.assign(document.createElement('span'), { className: 'bits' }));
-      row.append(cb, nm, tag, edit, see(() => { setBodyGhost(m, !m.userData.ghost); syncRows(); }));
+      const thick = isLayer(m) && Object.assign(document.createElement('button'), { className: 'ghost thick-word', textContent: thickWord(m), title: 'Its thickness: click to type one (1/4", 6 mm), empty for flat' });
+      if (thick) { thick._body = m; thick.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); startThickness(m); }); }
+      row.append(cb, nm, ...(thick ? [thick] : []), tag, edit, see(() => { setBodyGhost(m, !m.userData.ghost); syncRows(); }));
       into.appendChild(row);
       if (subs) into.appendChild(subs);
     }
@@ -589,6 +704,8 @@ function listBodies() {
     syncRows();   // body ticks on, group ticks full (not half)
   });
   panel.querySelector('.bodies-tools').prepend(all);   // in the header, beside the fold button
+  const notes = [...loadNotes, ...thickNotes()];
+  if (notes.length) panel.append(Object.assign(document.createElement('div'), { className: 'bodies-note', textContent: notes.join(' · ') }));
   paintPlaneRows();
   syncRows();
   paintRows();
@@ -678,7 +795,7 @@ function saveBodies() {
 // (168 bodies 0.6 s, 235 bodies 1.2 s, 817 bodies 15 s), hardly with their triangles (123 bodies of 416,000 triangles: 0.4 s).
 // ponytail: under 300,000 triangles always solves, as it did before the count of bodies was looked at; hundreds of small bodies under that still wait.
 function solvable() {
-  const all = movers(), n = all.length;   // a board's parts ride it: thousands of them are not the solver's
+  const all = movers().filter((m) => m.isMesh), n = all.length;   // a board's parts ride it: thousands of them are not the solver's, nor is a drawing's layer of lines
   if (n < 2) return false;
   const tris = all.reduce((t, m) => t + (m.geometry.index ? m.geometry.index.count : m.geometry.getAttribute('position').count) / 3, 0);
   return tris <= 300000 || (n <= 300 && tris <= 2000000);   // past two million triangles the trees the rays walk take seconds to build
@@ -691,7 +808,7 @@ function solveExplode() {
   const q = rot.clone(), turned = q.w < 1 - 1e-9;
   if (turned) bakeRot(new THREE.Quaternion());
   for (const m of model.children) { m.position.set(0, 0, 0); m.quaternion.identity(); m.updateMatrixWorld(true); }
-  explodeOffsets(movers(), bbox.getCenter(new THREE.Vector3()), jointHints());
+  explodeOffsets(movers().filter((m) => m.isMesh), bbox.getCenter(new THREE.Vector3()), jointHints());   // lines have no faces for its rays: it threw on them half way, with the model left unturned
   solvedFor = hintSig();
   if (turned) bakeRot(q);
   applyExplode();
@@ -1210,8 +1327,10 @@ function applyNames(map) {
 function loadNames() {
   const s = subject;
   api(`/parts?subject=${encodeURIComponent(s)}`).then((d) => {
-    const names = d.parts?.['@names'] ?? {};
-    if (s !== subject || JSON.stringify(names) === JSON.stringify(namesOf())) return;
+    const names = d.parts?.['@names'] ?? {}, thick = d.parts?.['@thick'] ?? {};
+    if (s !== subject) return;
+    if (JSON.stringify(thick) !== JSON.stringify(thickState())) { applyThick(thick); commit(); }   // a thickness given in another window
+    if (JSON.stringify(names) === JSON.stringify(namesOf())) return;
     applyNames(names); commit();
   }).catch(() => {});
 }
@@ -1240,6 +1359,8 @@ function partsState() {
   if (rot.w < 1 - 1e-9) out['@rot'] = rotArr();   // the axes and marks above are in this turned frame
   const names = namesOf();
   if (Object.keys(names).length) out['@names'] = names;
+  const thick = thickState();
+  if (Object.keys(thick).length) out['@thick'] = thick;
   return out;
 }
 function saveParts() {
@@ -1261,6 +1382,7 @@ function loadParts() {
     if (s !== subject) return;
     const r = d.parts?.['@rot'];
     if (r) { bakeRot(new THREE.Quaternion().fromArray(r)); history.list = []; history.i = -1; queueMicrotask(commit); }   // undo never goes back past the saved turn
+    if (d.parts?.['@thick']) { applyThick(d.parts['@thick'], { still: loadKept }); history.list = []; history.i = -1; queueMicrotask(commit); }
     if (d.parts?.['@names']) { applyNames(d.parts['@names']); history.list = []; history.i = -1; queueMicrotask(commit); }
     for (const m of model.children) { const p = d.parts?.[partKey(m)]; if (p) { m.userData.axis = p.axis || undefined; m.userData.pull = p.pull ?? undefined; m.userData.exTo = p.exTo ? new THREE.Vector3(...p.exTo) : undefined; m.userData.place = placeOf(p.place); m.userData.fixStage = p.stage ?? undefined; m.userData.rides = p.rides || undefined; } }
     partsSaved = JSON.stringify(partsState()); partsReady = true;
@@ -1509,24 +1631,31 @@ window.addEventListener('blur', () => { scrub.dir = 0; });
 function setExplode(v) { if (ui.mode === 'joint') setMode('explode'); $('#explode').value = Math.max(0, Math.min(100, v)); applyExplode(); }
 $('#resetBtn').addEventListener('click', () => { for (const m of model.children) { m.userData.axis = undefined; m.userData.pull = undefined; m.userData.exTo = undefined; } applyExplode(); say('explode positions reset'); });
 
-function finishLoad(name, ms, keep = false) {
-  const box = new THREE.Box3().setFromObject(model);
-  if (box.isEmpty()) { say(`${name}: nothing to show`, true); return; }
-  bbox = box;
-  measure.clear();
-  history.list = []; history.i = -1; queueMicrotask(commit);
-  const size = box.getSize(new THREE.Vector3());
+let loadMs = 0, loadKept = false;   // how long the last load took, and whether it kept the camera (a reload of the file on screen)
+/** The model's size, counts and weight in the bottom bar, and whether it is a flat drawing. */
+function modelFacts(size) {
   let tris = 0, verts = 0, segs = 0;
   for (const m of model.children) {
     const g = m.geometry, n = g.index ? g.index.count : g.getAttribute('position').count;
     verts += g.getAttribute('position').count;
     if (m.isLine) segs += n / 2; else tris += n / 3;
   }
-  $('#fileName').textContent = name;
-  document.title = `CADgang · ${name}`;
   $('#measures').textContent = `BOUNDING BOX ${size.x.toFixed(2)} × ${size.y.toFixed(2)} × ${size.z.toFixed(2)}`;
   paintWeight();
-  $('#stats').textContent = `${model.children.length} BOD${model.children.length === 1 ? 'Y' : 'IES'} · ${segs ? `${segs.toLocaleString()} SEGS · ` : ''}${tris ? `${tris.toLocaleString()} TRIS · ` : ''}${verts.toLocaleString()} VERTS · ${ms} MS`;
+  $('#stats').textContent = `${model.children.length} BOD${model.children.length === 1 ? 'Y' : 'IES'} · ${segs ? `${segs.toLocaleString()} SEGS · ` : ''}${tris ? `${tris.toLocaleString()} TRIS · ` : ''}${verts.toLocaleString()} VERTS · ${loadMs} MS`;
+  // A flat drawing is read from above and handled like paper: pan, turn in quarters, flip over.
+  ui.flat = size.z < 1e-9; $('#sideBtn').hidden = !ui.flat;
+}
+function finishLoad(name, ms, keep = false) {
+  const box = new THREE.Box3().setFromObject(model);
+  if (box.isEmpty()) { say(`${name}: nothing to show`, true); return; }
+  bbox = box;
+  measure.clear();
+  history.list = []; history.i = -1; queueMicrotask(commit);
+  loadMs = ms; loadKept = keep;
+  $('#fileName').textContent = name;
+  document.title = `CADgang · ${name}`;
+  modelFacts(box.getSize(new THREE.Vector3()));
   $('#drop').hidden = true; $('#loadError').textContent = '';
   placeGrid();
   scaleRef.place();
@@ -1534,8 +1663,6 @@ function finishLoad(name, ms, keep = false) {
   const dups = listBodies();
   warmRays();
   setupSection();
-  // A flat drawing is read from above and handled like paper: pan, turn in quarters, flip over.
-  ui.flat = size.z < 1e-9; $('#sideBtn').hidden = !ui.flat;
   if (!keep) { if (ui.flat) setView('3'); fit(); }   // a reload of a changed file keeps the camera
   edges.visible = ui.edges || ui.wire;   // the wireframe is the edges
   say(dups ? `${name} in ${ms} ms · ${dups}` : `${name} in ${ms} ms`);
@@ -2581,10 +2708,14 @@ function stlName(buffer) {
 async function parseMesh(ext, buffer, name, beside = '') {   // beside: where a .gltf's own files (its .bin, its pictures) are fetched from
   if (ext === 'dxf') {
     const { parts, skipped } = parseDxf(new TextDecoder().decode(buffer), { THREE, NURBSCurve });
-    const n = Object.values(skipped).reduce((a, b) => a + b, 0);
-    if (n) say(`${name}: ${n} ${Object.keys(skipped).join('/')} entit${n === 1 ? 'y' : 'ies'} not drawn`);
     if (!parts.length) throw new Error('no drawable entities');
+    if (Object.keys(skipped).length) parts.note = `Not drawn: ${Object.entries(skipped).map(([k, c]) => `${c} ${k}`).join(', ')}`;
     return parts;
+  }
+  if (ext === 'ai') {
+    const art = parseAi(buffer), note = aiNote(art);
+    if (!art.parts.length) throw new Error(note);
+    return Object.assign(art.parts, { note });
   }
   const loader = loaders[ext]();
   if (ext === 'stl') return [{ geo: loader.parse(buffer), flat: true, name: stlName(buffer) }];
@@ -2851,6 +2982,7 @@ function setUnits(u) {
   if (!UNIT_MM[u] || u === ui.units) return;
   ui.units = u; $('#unitsSel').value = u;
   placeGrid();   // inches: ¼" lines, darker every inch; mm: as always
+  for (const el of document.querySelectorAll('#bodies .thick-word')) el.textContent = thickWord(el._body);
 }
 function flipDrawing() { orbit.pitch = -orbit.pitch; }
 $('#sideBtn').addEventListener('click', () => { flipDrawing(); commit(); });
@@ -3749,7 +3881,7 @@ function packBundle(extra = {}) {
   const head = new TextEncoder().encode(JSON.stringify({
     name: $('#fileName').textContent, files: sources.map((f) => ({ name: f.name, cad: f.cad, bytes: f.buffer.byteLength, ...(f.place && { place: f.place }) })),
     state: snap(), camera: { yaw: orbit.yaw, pitch: orbit.pitch, dist: orbit.dist, target: orbit.target.toArray() },
-    theme: document.documentElement.dataset.bg, ground: ui.ground, light: ui.light, materials: model.children.map(materialOf), subMaterials: model.children.map((m) => m.userData.groups?.map((g) => pickedMaterial(m, g) ?? null) ?? null), ...extra,
+    theme: document.documentElement.dataset.bg, ground: ui.ground, light: ui.light, materials: model.children.map((m) => materialOf(m)), subMaterials: model.children.map((m) => m.userData.groups?.map((g) => pickedMaterial(m, g) ?? null) ?? null), ...extra,
   }));
   return new Blob([new Uint8Array(new Uint32Array([head.length]).buffer), head, ...sources.map((f) => f.buffer)]);
 }
@@ -3981,7 +4113,7 @@ function snap() {
   return JSON.stringify({ look: ui.look, edges: ui.edges, wire: ui.wire, grid: ui.grid, ruler: ui.ruler, units: ui.units, color: ui.color, ortho: ui.ortho,
     section: { axis: section.axis, pos: $('#sectPos').value, flip: section.flip }, explode: $('#explode').value, rot: rotArr(),
     bodies: model.children.map((m) => m.visible), ghosts: model.children.map((m) => !!m.userData.ghost), tints: model.children.map((m) => m.userData.tint ?? null), finishes: model.children.map((m) => m.userData.finish ?? null), subs: model.children.map((m) => m.userData.groups?.map((g) => [g.tint ?? null, g.finish ?? null]) ?? null), parts: model.children.map((m) => [m.userData.axis ?? null, m.userData.pull == null ? null : +m.userData.pull.toFixed(3), null, m.userData.exTo?.toArray().map((v) => +v.toFixed(4)) ?? null, placeArr(m)]),
-    markup: markup.items, dims: measure.dims, joints, states, names: namesOf(), planes: planes.state });
+    markup: markup.items, dims: measure.dims, joints, states, names: namesOf(), planes: planes.state, ...(model.children.some(isLayer) && { thick: model.children.map(thickOf) }) });
 }
 function commit() {
   const s = snap();
@@ -4027,6 +4159,7 @@ function apply(s) {
   const st = JSON.parse(s);
   const r = st.rot ?? [0, 0, 0, 1];   // the state's marks, dims and axes are in its own turn: only the geometry follows
   if (bbox && JSON.stringify(r) !== JSON.stringify(rotArr())) bakeRot(new THREE.Quaternion().fromArray(r));
+  if (st.thick?.some((mm, i) => model.children[i] && isLayer(model.children[i]) && mm !== thickOf(model.children[i]))) setThickness(model.children.flatMap((m, i) => (isLayer(m) ? [[m, st.thick[i] ?? 0]] : [])));   // before what goes by body: it changes them
   if (st.look !== ui.look) { ui.look = document.documentElement.dataset.look = $('#look').value = st.look; for (const m of model.children) styleMesh(m); }
   for (const k of ['edges', 'wire', 'grid', 'ruler', 'color']) if (ui[k] !== st[k]) toggle(k, `#${k}Btn`);
   if (ui.ortho !== st.ortho) setOrtho(st.ortho);
@@ -4078,6 +4211,7 @@ function partCmds(m) {
   return [
     { head: nameOf(m) },
     { label: 'Rename…', run: () => startRename(m) },
+    ...(isLayer(m) ? [{ label: 'Thickness…', run: () => startThickness(m) }] : []),
     ...(window.cadgangServerless ? [] : [{ label: selected.has(m) && selected.size > 1 ? `Send ${selected.size} selected to Bambu Studio` : 'Send to Bambu Studio', run: () => sendToSlicer(selected.has(m) ? [...selected] : [m]) }]),
     ...(ui.mode === 'joint' ? jointCmds(m) : [
     { label: `Explode auto${auto}`, run: () => set(undefined), on: () => !m.userData.axis },
