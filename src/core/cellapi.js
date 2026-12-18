@@ -24,6 +24,7 @@ import { Sketch } from './sketch.js';
 import * as checks from './checks.js';
 import { GraphError } from './errors.js';
 import { sheetMetalNamespace } from './sheetmetal.js';
+import { plywoodNamespace } from './plywood.js';
 import { softNamespace } from './softgoods.js';
 
 /**
@@ -499,6 +500,7 @@ export function cellApi({
     sk: sketchNamespace(params, sketch),
     assert: assertions(checked, quick),
     sm: sheetMetalNamespace(checked, flats),
+    ply: plywoodNamespace(checked, flats),
     soft: softNamespace(checked, flats),
     topology,
     input,

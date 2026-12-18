@@ -41,6 +41,7 @@ import {
 } from '../core/brep.js';
 
 import { pack } from './view.js';
+import { cutFiles } from '../core/plywood.js';
 
 /** A sketch with nothing in it yet — where drawing on an empty cell starts. */
 const emptySketch = () => ({ plane: 'XY', points: [], entities: [], constraints: [] });
@@ -665,8 +666,27 @@ export function cellsRouter(doc, rootDir, { project = {} } = {}) {
           part: f.name, qty: f.qty, gauge: f.gauge, hardware: f.hardware ?? {}, flatMm: f.size.map((v) => Number(v.toFixed(2))),
           savedTo: saveExport(`${base}_${f.name}`, 'dxf', f.dxf),
         }));
-        if (files[0].savedTo) res.setHeader('X-Saved-To', files.map((f) => path.basename(f.savedTo)).join(', '));
-        res.json({ files });
+        const cutfiles = flats.some((f) => f.kind === 'ply') ? saveCutFiles(base, flats) : undefined;
+        if (files[0].savedTo) res.setHeader('X-Saved-To', [...files, ...(cutfiles ?? [])].map((f) => path.basename(f.savedTo)).join(', '));
+        res.json({ files, ...(cutfiles && { cutfiles }) });
+      }, { requireAssertions: true });
+    } catch (e) { fail(res, e); }
+  });
+
+  /** Plywood: every ply part laid out on panels, one DXF a panel, <file>_cutfile.dxf (or _cutfile_1, _2 ... for more). */
+  function saveCutFiles(base, flats) {
+    const all = cutFiles(flats);
+    return all.map((c, i) => ({ panel: c.panel, sheet: c.sheet, parts: c.parts, counts: c.counts,
+      savedTo: saveExport(`${base}_cutfile${all.length > 1 ? `_${i + 1}` : ''}`, 'dxf', c.dxf) }));
+  }
+
+  /** The Cut file button: the plywood layout alone. Answers JSON: each panel's file, sheet and parts. */
+  r.get('/export/cutfile', async (req, res) => {
+    try {
+      await withShape(req, ({ report }) => {
+        const flats = report.flatMap((e) => e.flats || []);
+        if (!flats.some((f) => f.kind === 'ply')) throw new GraphError('No plywood parts in this model: ask Claude Code to make its parts with ply (cadgang_reference topic plywood)');
+        res.json({ cutfiles: saveCutFiles(req.query.file || (project.dir ? path.basename(project.dir) : 'model'), flats) });
       }, { requireAssertions: true });
     } catch (e) { fail(res, e); }
   });

@@ -37,6 +37,26 @@ const CELL_TOPICS = {
   Where two flanges meet at a corner they close to the shop's gap (.015 in) with a round relief; a flange that stops
   mid edge gets a round ended relief slot; free outline corners are rounded by 'round'. A part made twice under one
   name counts as qty 2 in the export; the export lists each part's hardware by SKU. 90° bends only.`,
+  plywood: `ply — flat parts cut from one plywood panel on a CNC router and slotted together (a stool, a shelf, a bench). Before
+  writing any, ASK the person two things and never guess them: what their plywood measures with calipers (sold as 3/4 in, it is
+  often 0.71 in; 18 mm is often 17.5), and the bit they will cut with (1/4 in is common). mm throughout: 25.4 to the inch.
+  const s = ply.sheet({thickness: 0.71 * 25.4, bit: 6.35, fit, panel})  fit: what a slot has over the thickness (default 0.01 in,
+    a hand fit); panel '2x4' | '4x4' | '4x8' (ft) or [x, y] mm, default the smallest of the three that holds every part.
+    s.t is the thickness, s.slot the width of a slot that takes another part (t + fit): size every slot and mortise with it.
+  ply.part(name, s) then, in the part's own flat coordinates (u along, v across, back face at w 0, top face at w t):
+    .outline(shape)  ply.rect(u0, v0, u1, v1, r), ply.circle(u, v, r), ply.slot(u0, v0, u1, v1, r) or
+      ply.poly([[u, v], ..., {through: [u, v], to: [u, v]}, ...])  (an object is an arc from the point before, through one point)
+    .cut(...shapes)  through cuts: slots, mortises, holes, notches off an edge (a cut may run past the outline)
+    .pocket(shape, depth)  a pocket into the top face
+    .make({origin, u, n}, {qty})  the solid, the flat's u along u and its top face toward n (v is n x u: pick u and n so v runs the way
+      the flat's v should), checked to fit a panel (recorded like assert.*), kept for the cut file. Call it once per part placed;
+      the same part placed twice under one name is qty 2.
+  Every inside corner a round bit can't reach (a slot's bottom, a mortise's corners, a pocket's) gets a dogbone, in the solid and the
+  flat alike, so slots fit square parts. Name each part for what it is ('seat', 'leg_a'): the name is cut-file label and body name.
+  cadgang_cells_export format 'dxf' writes each part and the cut file, <filename>_cutfile.dxf: every part on the panel a bit's width
+  plus 1/8 in apart and 1/2 in in from the edge, turned by 90° steps; the person presses Cut file in the window for the same.
+  Not done: grain direction, parts inside another's hole, tabs holding parts to the sheet, feeds and speeds (G-code is
+  cadgang_gcode_layers, which asks).`,
   softgoods: `soft — softgoods the way CLO works a garment: pieces cut flat from fabric, sewn edge to edge, pinned to hardware and
   draped onto a body under gravity; each relaxed piece comes back as an exact B-spline face trimmed to its outline,
   the compound named per piece, and each piece's cutting pattern joins the DXF export (stitch line on STITCH, outline plus
@@ -236,10 +256,11 @@ assert — machine-checkable intent. Each one MEASURES, records the number in th
   watertight(shape) — the mesh that would be exported is closed. Judged on the tessellation, which is what ships.
   singleBody(shape) — the result is ONE connected solid, not a compound of parts that never met.
 
-MORE VOCABULARY — two more arguments a cell can take, each with its own reference. Read it with cadgang_reference {topic}
+MORE VOCABULARY — three more arguments a cell can take, each with its own reference. Read it with cadgang_reference {topic}
 BEFORE writing code that uses one: that is one call, and a guessed signature costs more turns than that.
   sm    topic 'sheetmetal'  a part bent from one flat sheet to a shop's gauge table (SendCutSend): base, flanges, cuts,
                             PEM hardware, countersinks, the shop's rules checked, and its flat pattern for the DXF export
+  ply   topic 'plywood'     plywood parts slotted together for a CNC router, and their cut file
   soft  topic 'softgoods'   garments and bags as cell code: pieces cut flat from fabric, sewn edge to edge, pinned to
                             hardware and draped on a body under gravity
 
@@ -298,7 +319,7 @@ THE EVERYDAY CARD. brep ops are pure: shape in, new shape out.
   volume(shape); bbox(shape) -> {min,max,size}; console.log(...) lands in the cell's logs
   q.edges(s) / q.faces(s), then filters: linear() circular() planar() cylindrical(); along('z'); facing('+z'); ofRadius(v) ofLength(v); near([x,y,z], dist); atExtreme('+z'); noSeams() (a hole's wall has a straight seam edge that linear().along('z') counts). ALWAYS end a query with .expect(n): a wrong count then fails loudly instead of building another part.
 
-EVERYTHING ELSE is in cadgang_reference {topic: 'cells'}: loft, sweep, pipe, thread, rib, draft, split, pushPull, offset, variable fillets, construction planes, paths, sketch lines, arcs and constraints, dimensions that follow params, sketches the user draws, every q filter, assert.* and assertion cells, importStep, sel (the user's picks), and the caveats of the ops above. Read it once before writing anything this card does not spell out: that is one call, and a guessed signature costs more turns than that. Sheet metal (sm) is topic 'sheetmetal', softgoods (soft) is topic 'softgoods'.
+EVERYTHING ELSE is in cadgang_reference {topic: 'cells'}: loft, sweep, pipe, thread, rib, draft, split, pushPull, offset, variable fillets, construction planes, paths, sketch lines, arcs and constraints, dimensions that follow params, sketches the user draws, every q filter, assert.* and assertion cells, importStep, sel (the user's picks), and the caveats of the ops above. Read it once before writing anything this card does not spell out: that is one call, and a guessed signature costs more turns than that. Topics sheetmetal (sm), plywood (ply), softgoods (soft).
 
 ONE CALL PER STEP. cadgang_cells_add, _update and _compile answer with the evaluation (broken cells, logs, volume, area, bbox) and, with look: true, a picture: do not follow them with cadgang_cells_evaluate or cadgang_cells_render. Fix or change a cell's code with cadgang_cells_compile {id, edits: [{old, new}]}, never the whole program again (cadgang_cells_update marks it hand-edited, and it then needs a compile anyway). The user watches the stack build, so give each feature or part they may want to steer its own cell.`;
 
@@ -404,6 +425,7 @@ export function registerCellTools(server, { call, ok, fail, base, headers }) {
 Topics:
   - cells: every brep operation with its options and caveats, the q filters, sketches and constraints (sk), assert and assertion cells, the authoring loop
   - sheetmetal: sm, parts bent from one flat sheet to a shop's gauge table
+  - plywood: ply, flat plywood parts slotted together and their cut file for a CNC router
   - softgoods: soft, garments and bags as cell code
   - softgoods-design: the whole format cadgang_softgoods_set writes (seam spans, measurements, grades, the avatar, bodies, physics, the draped result)
   - softgoods-trims: every spec key of each kind of trim, and what the exports gain`,
@@ -888,14 +910,14 @@ Args:
     'cadgang_cells_export',
     {
       title: 'Export the cell stack',
-      description: `Write the cell stack's solid to <filename>.step (or .stl) in the project folder and return the path. format 'dxf' instead writes the flat pattern of every sheet metal part (sm.part(...).make()) and every softgoods piece (soft.garment(...).make()) the stack makes, one <filename>_<part>.dxf each: outline and holes on layer CUT, bend lines dashed on BEND, stitch lines on STITCH with seam notches on NOTCH, grain on GRAIN and the cut label on TEXT, mm.
+      description: `Write the cell stack's solid to <filename>.step (or .stl) in the project folder and return the path. format 'dxf' instead writes the flat pattern of every sheet metal part (sm.part(...).make()) and every softgoods piece (soft.garment(...).make()) the stack makes, one <filename>_<part>.dxf each: outline and holes on layer CUT, bend lines dashed on BEND, stitch lines on STITCH with seam notches on NOTCH, grain on GRAIN and the cut label on TEXT, mm. Plywood parts (ply.part(...).make()) get a <filename>_<part>.dxf each too, and their cut file: every part laid out on a panel, <filename>_cutfile.dxf (one a panel when they take more), with the panel on SHEET, outsides on CUT_OUTSIDE, holes and slots on CUT_HOLES, pockets on POCKET_<depth>mm and names on LABEL. Give the cut file's path to cadgang_gcode_layers for G-code.
 
 STEP is the default: cells are exact B-rep the whole way through, so the file reopens in Fusion, SolidWorks or OnShape as editable geometry rather than a faceted import. STL is for printing: the same solid tessellated (fine, scaled to the part).
 
 Args:
   - filename: base name, no extension. Name the part: 'wink_battery_lid', not 'part', 'export' or 'model'
   - cell: cell to export (defaults to the output/last cell)
-  - format: 'step' (default) | 'stl' | 'dxf' (sheet metal flats and softgoods patterns)`,
+  - format: 'step' (default) | 'stl' | 'dxf' (sheet metal flats, softgoods patterns, plywood parts and their cut file)`,
       inputSchema: {
         filename: z.string().regex(/^[\w.-]+$/, 'Use letters, digits, dot, dash, underscore only'),
         cell: z.string().optional(),
