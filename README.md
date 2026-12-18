@@ -191,3 +191,7 @@ test/                 node --test: local-path rules, STEP bodies, DXF entities, 
 [three.js](https://threejs.org) (MIT, vendored in `web/vendor/`) · [occt-import-js](https://github.com/kovacsv/occt-import-js) (OpenCascade WASM) · [Sparkle](https://sparkle-project.org) · [Space Mono](https://fonts.google.com/specimen/Space+Mono) (SIL OFL 1.1, license in `web/fonts/OFL.txt`)
 
 Built by [CW&T](https://cwandt.com) with Claude Code.
+
+## License
+
+MIT, in `LICENSE`. What it includes from others keeps its own license, above.
