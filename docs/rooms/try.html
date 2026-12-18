@@ -333,9 +333,12 @@ function boxCorners(b) {
 
 return { frame, arrow, text, line }; })();
 // The live sheet. room: { H, keys, cov, make(H), toTape }. Lines that hang on a size nobody has taped are drawn
-// grey, with a band as wide as they could be off; taping one size also sharpens the ones the photos tied to it.
+// grey, with a band as wide as they could be off; taping one size also moves the ones the photos tied to it, and narrows them a little.
+// OWN: how far each size can be off by itself, whatever the others do (inches, one sigma). The photos alone made the bands too narrow
+// once a size was taped; 0.4 is the smallest that covered seven taped heights in one real kitchen, however many were typed in.
+const OWN = 0.4;
 function solve(room, taped) {
-  const n = room.keys.length, m = room.keys.map((k) => room.H[k]), C = room.cov.map((r) => [...r]);
+  const n = room.keys.length, m = room.keys.map((k) => room.H[k]), C = room.cov.map((r, i) => r.map((v, j) => v + (i === j ? OWN ** 2 : 0)));
   for (const [k, v] of Object.entries(taped)) {
     const i = room.keys.indexOf(k); if (i < 0) continue;
     const s = C[i][i] + 1e-9, g = C.map((r) => r[i] / s), d = v - m[i], row = [...C[i]];
@@ -399,7 +402,7 @@ function drawSheet(room, taped, focus, T) {
 const room = (() => { const H0 = { ceiling: 96, counter: 36, upper: 54, hood: 66, fridge: 70, sill: 44, door: 80 }, keys = ['ceiling', 'counter', 'upper', 'hood', 'fridge', 'sill'], sd = [0.55, 0.45, 0.45, 0.5, 0.6, 0.55];
 return { H: H0, keys, cov: sd.map((a, i) => sd.map((b, j) => a * b * (i === j ? 1 : 0.75))), block: { title: 'Made-up kitchen', dwg: 'example', company: 'example', createdBy: 'example', date: '2026-12-16' },
 unclear: [['Outlets, switches, water, drain', 'Center of each, from the nearest corner and the floor.'], ['The door', 'Which way it swings, and how far.']],
-toTape: [{ what: 'Floor to counter top', why: 'At the sink. The easiest to reach, and it sharpens the rest.', keys: ['counter'] }, { what: 'Floor to ceiling', why: 'At both ends of the cabinets. Type the lower one.', keys: ['ceiling'] }, { what: 'Floor to wall cabinets', why: 'Their underside.', keys: ['upper'] }, { what: 'Floor to hood', why: 'Its underside.', keys: ['hood'] }, { what: 'Fridge height', why: 'Without the hinge cover.', keys: ['fridge'] }, { what: 'Floor to window sill', why: '', keys: ['sill'] }],
+toTape: [{ what: 'Floor to counter top', why: 'At the sink. The easiest to reach.', keys: ['counter'] }, { what: 'Floor to ceiling', why: 'At both ends of the cabinets. Type the lower one.', keys: ['ceiling'] }, { what: 'Floor to wall cabinets', why: 'Their underside.', keys: ['upper'] }, { what: 'Floor to hood', why: 'Its underside.', keys: ['hood'] }, { what: 'Fridge height', why: 'Without the hinge cover.', keys: ['fridge'] }, { what: 'Floor to window sill', why: '', keys: ['sill'] }],
 make(H) {// A made-up kitchen, in inches, for showing the room sheets. Not a real place.
 
 const WX = 120, WY = 144, T = 4.5, WHITE = '#f1f0ea', TOP = '#dcdad3', DARK = '#26282b', STEEL = '#b9bcbf', WALL = '#f3f2ee';

@@ -13,15 +13,15 @@ browser. The kitchen in it is made up.
 
 ![Before any taping](rooms/before.png)
 
-![The counter is taped: its lines are black, and the other heights have moved and tightened](rooms/after.png)
+![The counter is taped: its lines are black, and some of the other heights have moved with it](rooms/after.png)
 
 ![The room in CADgang](rooms/model.png)
 
-## Why one size sharpens the rest
+## What one size says about the rest
 
 The plan gives x and y. The heights come from solving where each photo was taken from, so they are tied together: if the
-counter is an inch higher than the photos said, the cabinets above it probably are too. On one real kitchen, taping the
-counter alone took the other heights on that wall from about ±3/4" to ±1/2".
+counter is an inch higher than the photos said, the cabinets above it may be too. So typing one in moves the others a little. It's a small help: on the one kitchen taped so far
+it didn't bring the others closer on average, so each size that matters still needs a tape.
 
 ## What would be added
 
@@ -37,7 +37,8 @@ No defaults change.
 ## Not proven yet
 
 - Done on one real kitchen, with a measured plan. With photos alone, every size would be a guess.
-- The ± comes from how well the photos agree with each other. It has not been checked against a tape.
+- The ± has been checked against a tape in that one kitchen only. Seven heights, all within 1" of what the photos said. The bands
+  got too narrow once some sizes were typed in, so they are wider now, set from those same seven. A second room would test them.
 - In `try.html`, typed sizes stay in the browser. They do not reach a model.
 
 ## Later, if it is useful
