@@ -121,7 +121,7 @@ export const circle = (u, v, r) => ({ kind: 'circle', c: [u, v], r });
 export const slot = (u0, v0, u1, v1, r) => ({ kind: 'slot', a: [u0, v0], b: [u1, v1], r });  // round ended, centres a and b
 export const poly = (pts) => ({ kind: 'poly', pts });
 
-function drawShape(s, map) {
+export function drawShape(s, map) {
   const k = brepKernel();
   if (s.kind === 'circle') { const c = map(s.c); return k.drawCircle(s.r).translate(c[0], c[1]); }
   if (s.kind === 'poly') {

@@ -2727,7 +2727,7 @@ async function openPaths(paths, keep, mine) {
   const t0 = performance.now(), ticket = ++loadTicket;
   let stale = keep && sameFile && model.children.length > 0;   // a reload in place: what is on screen stays until the new model has arrived
   if (!stale) clearModel();
-  liveKey = undefined;
+  liveKey = undefined; $('#cutBtn').hidden = true;
   subject = paths.join('|');   // markups attach to the file by path
   announce(); renderTabs(); syncCellsPane();
   // The address says what is open, from the first byte: a reload brings the file back, and the Mac app
@@ -2745,7 +2745,7 @@ async function openPaths(paths, keep, mine) {
     try {
       const q = `path=${encodeURIComponent(p)}`;
       const cad = !!live || CAD_EXT.test(name);
-      if (live) { liveKey = live.session ?? null; for (const a of live.attachments ?? []) { todo.push({ p: a.path, place: a }); attached.add(a.path); if (a.replaces?.length) replaced.push({ file: a.path.split('/').pop(), words: a.replaces.map((w) => w.toLowerCase()) }); } }
+      if (live) { liveKey = live.session ?? null; $('#cutBtn').hidden = false; for (const a of live.attachments ?? []) { todo.push({ p: a.path, place: a }); attached.add(a.path); if (a.replaces?.length) replaced.push({ file: a.path.split('/').pop(), words: a.replaces.map((w) => w.toLowerCase()) }); } }
       const placeKey = place && JSON.stringify([place.at, place.rot]), had = place && attachedParts.get(p)?.key === placeKey ? attachedParts.get(p) : null;
       const buf = had?.buf ?? await fetchBuffer(live ? `api/cells/live${live.session ? `?session=${encodeURIComponent(live.session)}` : ''}` : cad ? `api/view/tessellate?${q}` : `api/view/file?${q}`, cad && !live ? { method: 'POST' } : undefined);
       if (!mine()) return;   // a newer open took this window
@@ -2814,6 +2814,17 @@ $('#drawBtn').addEventListener('click', async () => {
   const prompt = 'Make the drawing for the file open in CADgang: call cadgang_drawing_request, ask me its questions one at a time, then cadgang_drawing_make.';
   try { await navigator.clipboard.writeText(prompt); } catch {}
   say('drawing requested — paste the copied prompt into Claude Code and answer its questions');
+});
+// Cut file: a live model's plywood parts laid out on a panel, saved beside the project, each panel opened in a window of its own.
+$('#cutBtn').addEventListener('click', async () => {
+  say('laying out the cut file…', false, true);
+  try {
+    const res = await fetch(`api/cells/export/cutfile${liveKey ? `?session=${encodeURIComponent(liveKey)}` : ''}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    for (const c of data.cutfiles) window.open(`${location.pathname}?open=${encodeURIComponent(c.savedTo)}&note=${encodeURIComponent(`${c.panel} · ${c.sheet} · ${c.parts} part${c.parts === 1 ? '' : 's'}`)}`);
+    say(`cut file saved: ${data.cutfiles.map((c) => c.savedTo.split('/').pop()).join(', ')}`);
+  } catch (e) { say(e.message, true); }
 });
 async function makeDrawing(spec) {
   say('rendering drawing…'); progressStart('drawing', 'rendering the drawing…');
@@ -3862,6 +3873,8 @@ if (params.get('share')) openShare(params.get('share'));
 const openArg = params.get('open');
 if (follow) fetch('api/view/tabs').then((r) => r.json()).then((d) => { setTabs(d.tabs || []); if (!d.tabs?.length) return fetch('api/view/screen').then((r) => r.json()).then((s) => followTo(s.screen?.subject)); }).catch(() => {});
 if (openArg) window.cadgangOpen(openArg.split('|')).then(() => {
+  const note = params.get('note');   // what the Cut file button laid out: panel, plywood, bit, parts. The footer is narrow; the Mac window's title has room
+  if (note) { say(note, false, true); document.title = `CADgang · ${$('#fileName').textContent} · ${note}`; }
   const sec = params.get('section')?.match(/^([xyz]):([\d.]+)$/);
   if (sec) { $('#sectPos').value = Math.round(parseFloat(sec[2]) * 1000); setSectionAxis(sec[1]); }
   const ex = parseFloat(params.get('explode'));
