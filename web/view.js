@@ -3550,8 +3550,23 @@ function frame() {
 }
 (function loop() { frame(); requestAnimationFrame(loop); })();
 
+// The empty window: something to open, and the three (this app, Claude Code, CADgang Workshop), each with what it's for.
+$('#firstOpenBtn').addEventListener('click', () => $('#fileInput').click());
+const CLAUDE_CODE = 'https://claude.com/product/claude-code';
+function firstOpen(h) {
+  if (follow) { $('#drop .first').hidden = true; return; }   // the iPad trails the Mac: nothing to open there
+  if (h.example) { $('#exampleBtn').hidden = false; $('#exampleBtn').onclick = () => window.cadgangOpen(h.example); }
+  if (h.claude === 'connected') {
+    $('#claudeAct').innerHTML = '<span class="ok">✓ Connected</span>';
+    $('#claudeSays').textContent = 'Try: “A plywood stool, 18 in high, from a 2 × 4 ft panel.”';
+  } else if (h.claude === 'no claude') {
+    $('#claudeAct').innerHTML = `<a class="ghost-link" href="${CLAUDE_CODE}" target="_blank" rel="noreferrer">Get it</a>`;
+  }
+}
+
 fetch('api/health').then((r) => r.json()).then((h) => {
   $('#version').textContent = 'v' + h.version;
+  firstOpen(h);
   if (!h.lan || follow) return;   // the VPS has no LAN; a follower is already the iPad
   const link = `http://${h.lan}:${h.port}/view?follow`;
   $('#shareIpad').hidden = false;
