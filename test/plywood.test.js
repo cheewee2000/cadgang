@@ -80,6 +80,15 @@ test('the cut file: the stool on one 2 x 4 ft panel, no two parts closer than th
     assert.match(cf.dxf, /\$INSUNITS\n70\n4\n/);
     for (const layer of ['SHEET', 'CUT_OUTSIDE', 'CUT_HOLES', 'LABEL']) assert.match(cf.dxf, new RegExp(`\\n8\\n${layer}\\n`), layer);
     assert.match(cf.dxf, /\nTEXT\n8\nLABEL\n[\s\S]*\n1\nseat\n/);
+    // every arc's ends, worked out from its centre and angles as a reader does, meet another entity's end: cadgang.com joins ends to 0.002 in
+    const lines = cf.dxf.split('\n'), ents = [];
+    for (let i = 0; i + 1 < lines.length; i += 2) {   // code, value pairs; an entity starts at code 0
+      if (lines[i] === '0') ents.push({ type: lines[i + 1] }); else if (ents.length) ents.at(-1)[lines[i]] = Number(lines[i + 1]);
+    }
+    const at = (e, a) => [e['10'] + e['40'] * Math.cos((a * Math.PI) / 180), e['20'] + e['40'] * Math.sin((a * Math.PI) / 180)];
+    const segs = ents.filter((e) => e.type === 'LINE' || e.type === 'ARC').map((e) => (e.type === 'LINE' ? [[e['10'], e['20']], [e['11'], e['21']]] : [at(e, e['50']), at(e, e['51'])]));
+    const ends = segs.flat();
+    for (const p of ends) assert.ok(ends.filter((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < 1e-5).length >= 2, `an end alone at ${p}`);
     // read back as the G-code tool reads it
     const d = readDrawing(cf.dxf), desc = describeDrawing(d), n = (name) => desc.layers.find((l) => l.name === name);
     assert.equal(desc.units, 'drawing');
@@ -117,5 +126,18 @@ test('more parts than a panel holds go on more panels; a part bigger than the pa
     assert.throws(() => ply.part('door', s).outline(ply.rect(0, 0, 2000, 300)).make(), /bigger than a 2 x 4 ft panel/);
     assert.equal(checked.at(-1).ok, false);
     assert.throws(() => ply.part('board', s).outline(ply.rect(0, 0, 400, 250)).make(), /two different parts are named 'board'/);
+  } finally { scope.dispose(); }
+});
+
+test('a shelf whose sides stand taller than a shelf is long still goes on one 2 x 4 ft panel, every part turned the same way', () => {
+  const scope = beginBrepScope();
+  try {
+    const flats = [], ply = plywoodNamespace([], flats), s = ply.sheet({ thickness: 0.71 * I, bit: 0.25 * I });
+    for (let i = 0; i < 2; i++) ply.part('side', s).outline(ply.rect(0, 0, 9 * I, 21 * I)).make({ origin: [i * 300, 0, 0] });
+    for (let i = 0; i < 3; i++) ply.part('shelf', s).outline(ply.rect(0, 0, 22 * I, 9 * I)).make({ origin: [0, 0, i * 300] });
+    const [cf, ...more] = cutFiles(flats);
+    assert.equal(more.length, 0);
+    assert.equal(cf.panel, '2 x 4 ft');
+    assert.equal(cf.parts, 5);
   } finally { scope.dispose(); }
 });

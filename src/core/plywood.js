@@ -264,7 +264,9 @@ export function layout(records) {
     for (let i = 0; i < r.qty; i++) items.push({ r, outs, area: r.size[0] * r.size[1] });
   }
   items.sort((a, b) => b.area - a.area);
-  const pack = ([L, W]) => {
+  // way: which turns a part may take. 'free' takes whichever sits lowest; 'x' and 'y' lay every part long side along x or along y,
+  // which a greedy 'free' misses when the first part laid flat leaves no room for tall ones (a shelf's sides)
+  const pack = ([L, W], way) => {
     const m = sh.margin, g = sh.gap + tol, panels = [];
     const clear = (pn, P, bb) => bb.x0 >= m - 1e-6 && bb.y0 >= m - 1e-6 && bb.x1 <= L - m + 1e-6 && bb.y1 <= W - m + 1e-6
       && pn.every((o) => o.bb.x0 > bb.x1 + g || bb.x0 > o.bb.x1 + g || o.bb.y0 > bb.y1 + g || bb.y0 > o.bb.y1 + g
@@ -276,6 +278,7 @@ export function layout(records) {
         let best = null;
         for (let k = 0; k < 4; k++) {
           const tp = it.outs.map((P) => P.map((p) => turn(p, k))), b0 = bbox(tp.flat());
+          if ((way === 'x' && b0.w < b0.h - 1e-6) || (way === 'y' && b0.h < b0.w - 1e-6)) continue;
           if (b0.w > L - 2 * m + 1e-6 || b0.h > W - 2 * m + 1e-6) continue;
           const at = (x, y) => { const P = tp.map((Q) => Q.map((p) => [p[0] - b0.x0 + x, p[1] - b0.y0 + y])); return { P, bb: { x0: x, y0: y, x1: x + b0.w, y1: y + b0.h } }; };
           const ok = (x, y) => { const a = at(x, y); return clear(pn, a.P, a.bb); };
@@ -301,9 +304,18 @@ export function layout(records) {
     }
     return panels.map((pn) => pn.map((o) => o.place));
   };
+  /** The packing that takes fewest panels, then the least of the last panel's length. */
+  const best = (size) => {
+    const tries = ['free', 'x', 'y'].map((way) => pack(size, way)).filter(Boolean);
+    const length = (pns) => Math.max(...pns.at(-1).map((pl) => {
+      const r = records.find((x) => x.name === pl.name);
+      return Math.max(...r.outside.flat().map((sg) => placeP(sg.a, pl)[0]));
+    }));
+    return tries.sort((a, b) => a.length - b.length || length(a) - length(b))[0] ?? null;
+  };
   const sizes = sh.panel ? [sh.panel] : Object.keys(PANELS);
   for (const p of sizes) {
-    const panel = panelOf(p), one = pack(panel.size);
+    const panel = panelOf(p), one = best(panel.size);
     if (!one) throw new GraphError(`ply: a part is bigger than the ${panel.name} panel, less its ${inch(sh.margin)} margin`);
     if (one.length === 1 || p === sizes[sizes.length - 1]) return { panel: panel.name, size: panel.size, panels: one };
   }
@@ -327,14 +339,14 @@ function labelSpot(rec) {
  * check reads them: SHEET, CUT_OUTSIDE (through, the bit outside the line), CUT_HOLES (through, inside), POCKET_<depth>mm, LABEL.
  */
 export function toDXF(placed, panel = null) {
-  const ents = [], layers = new Set(), f = (x) => +x.toFixed(4);
+  const ents = [], layers = new Set(), f = (x) => +x.toFixed(6);   // 6 places: an arc's ends, worked out again from its angles, meet the lines beside it
   const L = (n) => (layers.add(n), n);
   const seg = (s, pl, layer) => {
     const a = placeP(s.a, pl), b = placeP(s.b, pl);
     if (!s.c) return ents.push(`0\nLINE\n8\n${L(layer)}\n10\n${f(a[0])}\n20\n${f(a[1])}\n30\n0\n11\n${f(b[0])}\n21\n${f(b[1])}\n31\n0`);
     const c = placeP(s.c, pl), ang = (q) => (Math.atan2(q[1] - c[1], q[0] - c[0]) * 180) / Math.PI;
     const [a0, a1] = s.ccw ? [ang(a), ang(b)] : [ang(b), ang(a)];
-    ents.push(`0\nARC\n8\n${L(layer)}\n10\n${f(c[0])}\n20\n${f(c[1])}\n30\n0\n40\n${f(s.r)}\n50\n${f(a0)}\n51\n${f(a1)}`);
+    ents.push(`0\nARC\n8\n${L(layer)}\n10\n${f(c[0])}\n20\n${f(c[1])}\n30\n0\n40\n${f(s.r)}\n50\n${+a0.toFixed(9)}\n51\n${+a1.toFixed(9)}`);
   };
   if (panel) {
     const [X, Y] = panel, c = [[0, 0], [X, 0], [X, Y], [0, Y]];
