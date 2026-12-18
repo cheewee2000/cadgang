@@ -162,7 +162,16 @@ footer {
   justify-content: center; gap: var(--sp-3); text-align: center; padding: var(--sp-8);
   color: var(--ink-faint); font-size: var(--fs-14); pointer-events: none;
 }
-.drop-hint { font-size: var(--fs-12); }
+.drop .first { pointer-events: auto; width: min(640px, 100%); display: flex; flex-direction: column; gap: var(--sp-4); text-align: left; color: var(--ink); }
+.first-big { font-size: var(--fs-24); }
+.first-acts { display: flex; gap: var(--sp-2); }
+.things { border-top: var(--bw-hair) solid var(--ink); }
+.thing { display: grid; grid-template-columns: 150px 1fr auto; gap: var(--sp-3); align-items: center; padding: var(--sp-3) 0; border-bottom: var(--bw-hair) solid var(--rule); }
+.thing .name { font-size: var(--fs-12); letter-spacing: 0.06em; text-transform: uppercase; }
+.thing .what { font-size: var(--fs-14); }
+.thing small { display: block; font-size: var(--fs-12); color: var(--ink-faint); }
+.thing a.ghost-link, .thing .ok { font-size: var(--fs-12); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink); white-space: nowrap; }
+.thing a.ghost-link { border: var(--bw-hair) solid var(--rule); padding: 6px 10px; text-decoration: none; }
 #viewport.dragover { outline: var(--bw-bold) solid var(--ink); outline-offset: -2px; }
 button.ghost.on:not(.swatch) { background: var(--ink); color: var(--paper); border-color: var(--ink); }   /* a tool or toggle that is on reads inverted */
 /* the preset dropdown dresses as a toolbar button */
