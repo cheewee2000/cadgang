@@ -1,6 +1,7 @@
 #!/bin/bash
-# Cut a release: build the app, sign the zip for Sparkle, publish the zip and the
-# appcast to the VPS, and create the GitHub release.
+# Cut a release: build the app, sign the zip for Sparkle, create the GitHub release with
+# the zip, and publish the appcast to the VPS. Updates download the zip from GitHub: the VPS
+# sent 120 MB too slowly and dropped the connection partway (0.14.142).
 #
 #   bash mac/release.sh ["release notes"]
 #
@@ -25,6 +26,7 @@ NOTES="${1:-CADgang $VERSION}"
 ZIP="dist/cadgang-$VERSION.zip"
 VPS=cwandt@vps52023.dreamhostps.com
 URL="https://www.experiments.cwandt.com/releases"
+ENC="https://github.com/cheewee2000/cadgang/releases/download/v$VERSION/cadgang-$VERSION.zip"
 
 bash mac/build.sh
 # Notarize: Apple checks the signed app, and the ticket is stapled to it so it opens offline too. Before the commit, so
@@ -52,17 +54,19 @@ cat > dist/cadgang.xml <<EOF
       <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' mac/Info.plist)</sparkle:minimumSystemVersion>
       <description><![CDATA[$NOTES]]></description>
-      <enclosure url="$URL/cadgang-$VERSION.zip" type="application/octet-stream" $SIG/>
+      <enclosure url="$ENC" type="application/octet-stream" $SIG/>
     </item>
   </channel>
 </rss>
 EOF
-ssh "$VPS" 'mkdir -p ~/experiments.cwandt.com/releases'
-scp -q "$ZIP" dist/cadgang.xml "$VPS:~/experiments.cwandt.com/releases/"
-curl -sfI "$URL/cadgang.xml" >/dev/null && echo "appcast live: $URL/cadgang.xml"
+# The GitHub release first, so the zip is there before the appcast names it.
 if gh release view "v$VERSION" >/dev/null 2>&1; then
   gh release upload "v$VERSION" "$ZIP" --clobber
 else
   gh release create "v$VERSION" "$ZIP" --target "$(git rev-parse HEAD)" --title "CADgang $VERSION" --notes "$NOTES" --latest
 fi
-echo "released $VERSION: $URL/cadgang-$VERSION.zip"
+curl -sfIL "$ENC" >/dev/null || { echo "the zip isn't at $ENC: the appcast was not published"; exit 1; }
+ssh "$VPS" 'mkdir -p ~/experiments.cwandt.com/releases'
+scp -q dist/cadgang.xml "$VPS:~/experiments.cwandt.com/releases/"
+curl -sfI "$URL/cadgang.xml" >/dev/null && echo "appcast live: $URL/cadgang.xml"
+echo "released $VERSION: $ENC"
