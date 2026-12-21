@@ -3432,6 +3432,12 @@ $('#tipsBtn').addEventListener('click', () => {
   hintShow(); if (ui.tips && hint.hidden) hintShow(false, true);   // all shown already: from the first again
   try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...JSON.parse(localStorage.getItem(PREFS_KEY)), tips: ui.tips })); } catch {}
 });
+// another tab clicked the tip away or turned Tips off: the same here
+window.addEventListener('storage', (e) => {
+  if (e.key !== PREFS_KEY && e.key !== TIPS_KEY) return;
+  if (e.key === PREFS_KEY) try { const v = JSON.parse(e.newValue)?.tips; if (typeof v === 'boolean' && v !== ui.tips) setTips(v); } catch {}
+  hintShow();
+});
 // For scale: a quarter, a tennis ball, a sheet of looseleaf or a basketball beside the model, above Fit.
 // note: a build volume the model does not fit. An error note never fades on its own, so it is cleared the moment the model fits again
 let volumeNote = '';
