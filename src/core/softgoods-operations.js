@@ -11,7 +11,7 @@ const finite = (v) => Number.isFinite(Number(v));
 /** Grade a pattern by applying explicit [dx, dy] rules to stable point IDs. */
 export function gradePattern(pattern, { size, rules }) {
   if (!size || typeof size !== 'string') throw new GraphError('Grade size must be a non-empty name');
-  const sizeId = size.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^[^a-z_]+/, '').slice(0, 40);
+  const sizeId = size.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^(?=[^a-z_])/, '_').slice(0, 40);   // a leading digit is kept: 'XL' and '2XL' were one id (one file written over the other), and size '38' made no id at all, which every later read of the design then threw on
   if (!sizeId) throw new GraphError(`Grade size '${size}' cannot form a pattern id`);
   if (!Array.isArray(rules)) throw new GraphError(`Grade '${size}' rules must be an array`);
   const pointIds = new Set(pattern.points.map((p) => p.id));

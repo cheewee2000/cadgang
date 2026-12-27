@@ -20,6 +20,7 @@ const pattern = z.object({
     body: z.string().optional().describe('Place the piece on this body instead of the avatar'), side: z.enum(['top', 'bottom', 'front', 'back', 'left', 'right']).optional(), at: z.array(z.number()).length(3).optional(), normal: z.array(z.number()).length(3).optional(), up: z.array(z.number()).length(3).optional() }).optional(),
   shrink: z.object({ warp: z.number().optional(), weft: z.number().optional() }).optional(), freeze: z.boolean().optional(), strengthen: z.number().positive().optional(),
   source: z.record(z.any()).optional(),
+  mirrorOf: z.record(z.any()).optional(),   // what the mirror edit writes: dropped here, a mirrored pair stopped moving together after a get and set
 });
 const elastic = { ratio: z.number().positive().max(1), stiffness: z.number().positive().optional() };
 const material = z.object({

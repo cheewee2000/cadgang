@@ -215,7 +215,9 @@ export class SoftgoodsDocument {
   updatePoint(patternId, pointId, x, y) {
     const p = this.data.patterns.find((x) => x.id === patternId), q = p?.points.find((x) => x.id === pointId);
     if (!q) throw new GraphError(`No point '${patternId}.${pointId}'`); if (!finite(x) || !finite(y)) throw new GraphError('Point coordinates must be finite');
-    q.x = Number(x); q.y = Number(y); validateSoftgoodsDocument(this.data); this.touch(); return clone(q);
+    const next = clone(this.data), moved = next.patterns.find((x) => x.id === patternId).points.find((x) => x.id === pointId);
+    moved.x = Number(x); moved.y = Number(y); validateSoftgoodsDocument(next);   // checked on a copy: a refused move stayed in memory, and the next save wrote a design that would not load
+    q.x = Number(x); q.y = Number(y); this.touch(); return clone(q);
   }
   addSeam({ id, a, b, flip = true, ease = 0, kind = 'plain' }) {
     id = identifier(id || uid('seam'), 'seam');
