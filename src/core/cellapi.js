@@ -355,7 +355,8 @@ const brep = Object.freeze({
   centroid: measured('centroid', ops.centroid),
   distance: measured('distance', ops.distance),
   bodies,
-  importStep: keyed('importStep', ops.importStep),
+  // keyed by the file as it is now, not by its name: a STEP saved again from CAD kept giving the solid first read
+  importStep: (file, opts = {}) => keyed('importStep', (f, o) => ops.importStep(f, o))(file, opts, ops.importStamp(file)),
 });
 
 /** The `q` namespace: face and edge queries. */

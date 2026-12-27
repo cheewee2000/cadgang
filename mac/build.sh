@@ -22,7 +22,9 @@ MIN=$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' mac/Info.plist)
 swiftc -O -target "$(uname -m)-apple-macos$MIN" -o "$APP/Contents/MacOS/cadgang" mac/main.swift mac/render.swift -framework Cocoa -framework WebKit -framework Metal -framework MetalKit -framework MetalFX \
   -F "$SPARKLE" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks
 sed "s/__VERSION__/$VERSION/g" mac/Info.plist > "$APP/Contents/Info.plist"
-cp "$(command -v node)" "$RES/node"
+# This Mac's half of node only: the app and the importer are built for it alone, and the other half was a third of every
+# update download (38 MB of the zip, 114 MB installed) that could never run.
+lipo "$(command -v node)" -thin "$(uname -m)" -output "$RES/node" 2>/dev/null || cp "$(command -v node)" "$RES/node"
 # Icons: the Icon Composer bundle fills the macOS 26 squircle natively (Assets.car + its icns);
 # the iconset-built icns is the fallback for older macOS. Both come from mac/icon/make.mjs.
 if [ -d mac/AppIcon.icon ]; then
@@ -35,7 +37,7 @@ elif [ -d mac/AppIcon.iconset ]; then
 fi
 rsync -a --exclude .cache --exclude __pycache__ package.json src web vercel stepdraw templates claude-mod "$RES/app/"
 # three.js: the page has its own copy in web/vendor; the kernel's clash checks (src/core/cellapi.js) need the build only.
-rsync -a --exclude /node_modules/three/examples --exclude /node_modules/three/src node_modules "$RES/app/"
+rsync -a --exclude /node_modules/.cache --exclude /node_modules/three/examples --exclude /node_modules/three/src node_modules "$RES/app/"
 # Native STEP/IGES/BREP import with its OCCT dylibs (src/core/step.js falls back to WASM without it).
 bash mac/occt/build.sh "$RES/app/bin" >/dev/null 2>&1 || echo "warning: no native OCCT importer (brew install opencascade); the app falls back to WASM"
 # A Dock-less way in from a shell: `dist/cadgang.app/Contents/MacOS/cadgang-open file.step`.

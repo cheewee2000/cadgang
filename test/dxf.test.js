@@ -41,3 +41,31 @@ test('dxf: no drawable entities → empty parts', () => {
   const { parts } = parseDxf(dxf([[0, 'SECTION'], [2, 'ENTITIES'], [0, 'TEXT'], [1, 'x'], [0, 'ENDSEC'], [0, 'EOF']]), { THREE, NURBSCurve });
   assert.equal(parts.length, 0);
 });
+
+// Checked against ezdxf on a generated file: ARC, CIRCLE and polylines with a -Z normal already agreed; these did not.
+test('dxf: an ellipse, a spline and a block insert with a -Z normal land where the drawing has them', () => {
+  const down = [[210, 0], [220, 0], [230, -1]];
+  const one = (ents, blocks = []) => parseDxf(dxf([[0, 'SECTION'], [2, 'BLOCKS'], ...blocks, [0, 'ENDSEC'], [0, 'SECTION'], [2, 'ENTITIES'], ...ents, [0, 'ENDSEC'], [0, 'EOF']]), { THREE, NURBSCurve });
+  const r = (b) => [b.min.x, b.max.x, b.min.y, b.max.y].map((v) => +v.toFixed(2));
+  // half an ellipse about (110, 20), major axis 20 along +X, minor 10: world coordinates, and with -Z it turns the other way (below the axis)
+  assert.deepEqual(r(bounds(one([[0, 'ELLIPSE'], [8, '0'], [10, 110], [20, 20], [30, 0], [11, 20], [21, 0], [31, 0], [40, 0.5], [41, 0], [42, Math.PI], ...down]).parts)), [90, 130, 10, 20]);
+  // a clamped cubic through x 10..60
+  const ctrl = [[10, 0], [20, 10], [50, 10], [60, 0]], knots = [0, 0, 0, 0, 1, 1, 1, 1];
+  const spline = [[0, 'SPLINE'], [8, '0'], [70, 8], [71, 3], ...knots.map((k) => [40, k]), ...ctrl.flatMap(([x, y]) => [[10, x], [20, y], [30, 0]]), ...down];
+  assert.deepEqual(r(bounds(one(spline).parts)).slice(0, 2), [10, 60]);
+  // a 10 mm line placed at (50, 0) in a plane seen from behind: its point is in that plane, so it lies at x -60..-50
+  const block = [[0, 'BLOCK'], [2, 'B'], [10, 0], [20, 0], [30, 0], [0, 'LINE'], [8, '0'], [10, 0], [20, 0], [30, 0], [11, 10], [21, 0], [31, 0], [0, 'ENDBLK']];
+  assert.deepEqual(r(bounds(one([[0, 'INSERT'], [8, '0'], [2, 'B'], [10, 50], [20, 0], [30, 0], ...down], block).parts)).slice(0, 2), [-60, -50]);
+});
+
+test('dxf: a closed periodic spline stays inside its control points', () => {
+  const sq = [[0, 0], [10, 0], [10, 10], [0, 10]], ctrl = [...sq, ...sq.slice(0, 3)], knots = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7];   // 4 points wrapped by the degree
+  const text = dxf([[0, 'SECTION'], [2, 'ENTITIES'], [0, 'SPLINE'], [8, '0'], [70, 11], [71, 3], ...knots.map((k) => [40, k]), ...ctrl.flatMap(([x, y]) => [[10, x], [20, y], [30, 0]]), [0, 'ENDSEC'], [0, 'EOF']]);
+  const b = bounds(parseDxf(text, { THREE, NURBSCurve }).parts);
+  assert.ok(b.min.x >= 0 && b.min.y >= 0 && b.max.x <= 10 && b.max.y <= 10, `it ran to ${[b.min.x, b.min.y, b.max.x, b.max.y].map((v) => v.toFixed(1))}`);
+});
+
+test('dxf: a polyline with no points does not stop the drawing opening', () => {
+  const text = dxf([[0, 'SECTION'], [2, 'ENTITIES'], [0, 'LWPOLYLINE'], [8, '0'], [70, 0], [0, 'POLYLINE'], [8, '0'], [70, 0], [0, 'SEQEND'], [0, 'LINE'], [8, '0'], [10, 0], [20, 0], [30, 0], [11, 10], [21, 0], [31, 0], [0, 'ENDSEC'], [0, 'EOF']]);
+  assert.equal(bounds(parseDxf(text, { THREE, NURBSCurve }).parts).max.x, 10);
+});

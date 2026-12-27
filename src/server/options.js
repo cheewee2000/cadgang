@@ -20,6 +20,7 @@ import { CellDocument } from '../core/cells.js';
 export function optionsRouter(doc, { modelOf, broadcast = () => {} }) {
   const r = express.Router();
   let set = null;
+  let settled = null;   // a choice made while nobody waited: the next wait hears it (it was read as dismissed, set: null)
   let waiters = [];
   const wake = () => { const w = waiters; waiters = []; for (const fn of w) fn(); };
 
@@ -57,6 +58,7 @@ export function optionsRouter(doc, { modelOf, broadcast = () => {} }) {
         } catch (e) { entry.error = e.message; }
         results.push(entry);
       }
+      settled = null;
       set = { id: Date.now().toString(36), cell, at: new Date().toISOString(), chosen: null, options: results };
       wake();
       broadcast({ type: 'options_changed' });
@@ -66,12 +68,13 @@ export function optionsRouter(doc, { modelOf, broadcast = () => {} }) {
 
   r.get('/', (req, res) => {
     const wait = Math.min(60, Math.max(0, parseFloat(req.query.wait ?? '0') || 0));
-    const settled = () => !set || set.chosen !== null;
-    if (!wait || settled()) return res.json({ set: publicSet(), timedOut: false });
+    if (wait && !set && settled) { const chosen = settled; settled = null; return res.json({ set: chosen, timedOut: false }); }
+    const isSettled = () => !set || set.chosen !== null;
+    if (!wait || isSettled()) return res.json({ set: publicSet(), timedOut: false });
     let done = false;
     const finish = (timedOut) => { if (done) return; done = true; clearTimeout(t); res.json({ set: publicSet(), timedOut }); };
     const t = setTimeout(() => finish(true), wait * 1000);
-    const onWake = () => { if (settled()) finish(false); else waiters.push(onWake); };
+    const onWake = () => { if (isSettled()) finish(false); else waiters.push(onWake); };
     waiters.push(onWake);
     res.on('close', () => { done = true; clearTimeout(t); });
   });
@@ -98,14 +101,16 @@ export function optionsRouter(doc, { modelOf, broadcast = () => {} }) {
       if (!o) throw Object.assign(new Error('No such option'), { status: 404 });
       if (o.error) throw Object.assign(new Error(`Option '${o.label}' did not build: ${o.error}`), { status: 400 });
       const cell = apply(doc, set.cell, o);
+      const heard = waiters.length > 0;
       set.chosen = i;
       wake();
       broadcast({ type: 'options_changed' });
       const chosen = publicSet();
+      settled = heard ? null : chosen;
       set = null;
       res.json({ chosen: i, label: o.label, cell: cell.id, set: chosen });
     } catch (e) { next(e); }
   });
-  r.delete('/', (req, res) => { set = null; wake(); broadcast({ type: 'options_changed' }); res.json({ dismissed: true }); });
+  r.delete('/', (req, res) => { set = null; settled = null; wake(); broadcast({ type: 'options_changed' }); res.json({ dismissed: true }); });
   return r;
 }

@@ -115,7 +115,25 @@ const SOLID_LOOKS = new Set(['shaded', 'metal', 'plastic']);
 const TINT_KEY = 'cadgang-tints';
 let tints = {};
 try { tints = JSON.parse(localStorage.getItem(TINT_KEY)) || {}; } catch {}
-const saveTints = () => { try { localStorage.setItem(TINT_KEY, JSON.stringify(tints)); } catch {} };
+// Each window read the whole list when it opened and wrote the whole list back: a colour set in one window was erased by
+// the next change in another. A window writes its own files' entries into what is stored now, and follows the others'.
+const saveByFile = (key, mine) => {
+  try {
+    const all = JSON.parse(localStorage.getItem(key)) || {};
+    for (const f of new Set(model.children.map((m) => m.userData.file))) { if (mine[f]) all[f] = mine[f]; else delete all[f]; }
+    localStorage.setItem(key, JSON.stringify(all));
+  } catch {}
+};
+window.addEventListener('storage', (e) => {
+  const mine = e.key === TINT_KEY ? tints : e.key === FINISH_KEY ? finishes : null;
+  if (!mine) return;
+  try {
+    const all = JSON.parse(e.newValue) || {}, open = new Set(model.children.map((m) => m.userData.file));
+    for (const f of Object.keys(mine)) if (!open.has(f) && !(f in all)) delete mine[f];
+    for (const [f, v] of Object.entries(all)) if (!open.has(f)) mine[f] = v;
+  } catch {}
+});
+const saveTints = () => saveByFile(TINT_KEY, tints);
 // A finish the user gave a body (matte, satin, gloss, polished), kept the same way: how rough it renders.
 // Brushed, bead blast, 3D printed and laser cut sheet have a grain as well: RENDER in the Mac app draws it at its true size (render.swift grain); elsewhere they are a roughness.
 // A body whose name states one of those (materials.js nameFinish) has it until the user picks another.
@@ -124,7 +142,7 @@ const FINISHES = { matte: { label: 'Matte', rough: 0.75 }, satin: { label: 'Sati
 const FINISH_KEY = 'cadgang-finishes';
 let finishes = {};
 try { finishes = JSON.parse(localStorage.getItem(FINISH_KEY)) || {}; } catch {}
-const saveFinishes = () => { try { localStorage.setItem(FINISH_KEY, JSON.stringify(finishes)); } catch {} };
+const saveFinishes = () => saveByFile(FINISH_KEY, finishes);
 // One hue per body or layer when COLOR is on; golden-ratio spacing keeps any count apart.
 const partColor = (i) => new THREE.Color().setHSL((i * 0.618034) % 1, 0.6, 0.5);
 function styleMesh(m) {
@@ -1185,7 +1203,7 @@ const moves = (m, v) => v.length() > 0.01 * (m.geometry.boundingBox?.getSize(new
 // (parts[key].rides = the carrier's key): then it travels with that carrier first and leaves it at its own stage.
 const stageOf = (m) => m.userData.fixStage ?? m.userData.stage ?? 0;
 const stageCount = () => 1 + Math.max(0, ...model.children.map(stageOf));
-const stageFrac = (m, k) => { const S = stageCount(); return S < 2 ? k : THREE.MathUtils.clamp(k * S - stageOf(m), 0, 1); };
+const stageFrac = (m, k, S = stageCount()) => (S < 2 ? k : THREE.MathUtils.clamp(k * S - stageOf(m), 0, 1));
 const maxTravel = (m) => m.userData.pull ?? explodeVec(m).length() * 2;   // the solver's full travel is twice its offset
 // The user's explode edits (axis, maximum travel) are saved per file and come back on load and on a
 // re-export, by body name: `${name}#${n}` for the n-th body of that name.
@@ -1248,7 +1266,8 @@ function saveParts() {
   if (json === partsSaved) return;
   partsSaved = json;
   clearTimeout(partsTimer);
-  partsTimer = setTimeout(() => api('/parts', { method: 'PUT', body: { subject, parts: JSON.parse(json), from: clientId } }).catch((e) => say(e.message, true)), 300);
+  const s = subject;   // the file this edit was made on: the window may show another by the time the timer fires (a follower, an open pushed by Claude)
+  partsTimer = setTimeout(() => api('/parts', { method: 'PUT', body: { subject: s, parts: JSON.parse(json), from: clientId } }).catch((e) => say(e.message, true)), 300);
 }
 function loadParts() {
   if (fromBundle) {   // a project file is the truth: it brings its own explode edits, turn and names, and they replace what the server remembered for it
@@ -1262,7 +1281,8 @@ function loadParts() {
     const r = d.parts?.['@rot'];
     if (r) { bakeRot(new THREE.Quaternion().fromArray(r)); history.list = []; history.i = -1; queueMicrotask(commit); }   // undo never goes back past the saved turn
     if (d.parts?.['@names']) { applyNames(d.parts['@names']); history.list = []; history.i = -1; queueMicrotask(commit); }
-    for (const m of model.children) { const p = d.parts?.[partKey(m)]; if (p) { m.userData.axis = p.axis || undefined; m.userData.pull = p.pull ?? undefined; m.userData.exTo = p.exTo ? new THREE.Vector3(...p.exTo) : undefined; m.userData.place = placeOf(p.place); m.userData.fixStage = p.stage ?? undefined; m.userData.rides = p.rides || undefined; } }
+    const keys = bodyKeys();   // every key at once: partKey per body searched all the bodies for each (14,000 bodies: a second on every load)
+    for (const m of model.children) { const p = d.parts?.[keys.get(m)]; if (p) { m.userData.axis = p.axis || undefined; m.userData.pull = p.pull ?? undefined; m.userData.exTo = p.exTo ? new THREE.Vector3(...p.exTo) : undefined; m.userData.place = placeOf(p.place); m.userData.fixStage = p.stage ?? undefined; m.userData.rides = p.rides || undefined; } }
     partsSaved = JSON.stringify(partsState()); partsReady = true;
     applyExplode();
   }).catch(() => { partsReady = true; });
@@ -1290,17 +1310,17 @@ const placeOf = (a) => (a ? { t: new THREE.Vector3(a[0], a[1], a[2]), q: new THR
 
 function applyExplode() {
   const k = ui.mode === 'joint' ? 0 : parseFloat($('#explode').value) / 100;   // in joint mode the assembly is together: only joints move parts
-  const done = new Set();
+  const done = new Set(), stages = stageCount();   // counted once: counted per body it was every body squared on each slider step and drag move (5,000 loose parts: 150 ms)
   const place = (m) => {   // the explode offset; a pocketed part rides on the body its pocket is in
     const at = m.userData.exPos ??= new THREE.Vector3();
     if (done.has(m)) return at;
     done.add(m);
     if (m.userData.carrier) return at.copy(place(m.userData.carrier));   // tied to its carrier (a part on its PCB): it goes where that goes, and nowhere else
     const v = explodeVec(m), len = v.length();
-    at.copy(v).multiplyScalar(len ? (maxTravel(m) * stageFrac(m, k)) / len : 0);
+    at.copy(v).multiplyScalar(len ? (maxTravel(m) * stageFrac(m, k, stages)) / len : 0);
     if (m.userData.parent && m.userData.fixStage == null) at.add(place(m.userData.parent));
     else if (m.userData.rides) { const r = bodyOfKey(m.userData.rides); if (r && r !== m) at.add(place(r)); }   // a saved plan's subassembly: it goes where its carrier goes, then its own stage moves it off
-    if (m.userData.exTo) at.addScaledVector(m.userData.exTo, stageFrac(m, k));   // where it was dragged while exploded: it explodes to there
+    if (m.userData.exTo) at.addScaledVector(m.userData.exTo, stageFrac(m, k, stages));   // where it was dragged while exploded: it explodes to there
     return at;
   };
   for (const m of model.children) place(m);
@@ -1524,7 +1544,7 @@ function finishLoad(name, ms, keep = false) {
   }
   $('#fileName').textContent = name;
   document.title = `CADgang · ${name}`;
-  $('#measures').textContent = `BOUNDING BOX ${size.x.toFixed(2)} × ${size.y.toFixed(2)} × ${size.z.toFixed(2)}`;
+  $('#measures').textContent = $('#measures').dataset.box = `BOUNDING BOX ${size.x.toFixed(2)} × ${size.y.toFixed(2)} × ${size.z.toFixed(2)}`;   // data-box: what measure.js puts back when the last dimension goes
   paintWeight();
   $('#stats').textContent = `${model.children.length} BOD${model.children.length === 1 ? 'Y' : 'IES'} · ${segs ? `${segs.toLocaleString()} SEGS · ` : ''}${tris ? `${tris.toLocaleString()} TRIS · ` : ''}${verts.toLocaleString()} VERTS · ${ms} MS`;
   $('#drop').hidden = true; $('#loadError').textContent = '';
@@ -1540,7 +1560,7 @@ function finishLoad(name, ms, keep = false) {
   edges.visible = ui.edges || ui.wire;   // the wireframe is the edges
   say(dups ? `${name} in ${ms} ms · ${dups}` : `${name} in ${ms} ms`);
   loadParts();
-  if (!fromBundle) { loadMarkup(); loadJoints(); loadDisplay(); }   // a bundle brings its own markups and joints, and its display settings come after its state (loadBundle)
+  if (!fromBundle) { loadMarkup(true); loadJoints(true); loadDisplay(); }   // a bundle brings its own markups and joints, and its display settings come after its state (loadBundle)
   setTimeout(postBodies, 600);
   postSnapshot();
 }
@@ -1900,7 +1920,8 @@ const raycaster = new THREE.Raycaster();
 function hitAt(e) {
   const r = renderer.domElement.getBoundingClientRect();
   raycaster.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
-  return raycaster.intersectObjects(model.children, false)[0]?.point ?? null;
+  // what is seen: an unticked body, or the cut-away side of a section, is no place to turn or zoom about
+  return raycaster.intersectObjects(model.children, false).find((h) => h.object.visible && (!section.axis || section.plane.distanceToPoint(h.point) > -1e-6))?.point ?? null;
 }
 attachOrbitInput(renderer.domElement, { orbit, getCamera: () => camera, THREE, hitAt, isFlat: () => ui.flat, scheme: () => ui.scroll });
 
@@ -2317,24 +2338,24 @@ const clientId = Math.random().toString(36).slice(2);
 let jointsTimer = null, jointsSaved = '[]';
 function saveJoints() {
   clearTimeout(jointsTimer);
+  const s = subject, json = JSON.stringify(joints);   // this file's, as they are now: after a change of file the timer found the next file's subject and an emptied list
   jointsTimer = setTimeout(() => {
-    const json = JSON.stringify(joints);
-    if (!subject || json === jointsSaved) return;
-    jointsSaved = json;
-    api('/joints', { method: 'PUT', body: { subject, joints, from: clientId } }).catch(() => {});
+    if (!s || json === jointsSaved) return;
+    if (s === subject) jointsSaved = json;
+    api('/joints', { method: 'PUT', body: { subject: s, joints: JSON.parse(json), from: clientId } }).catch(() => {});
   }, 400);
 }
 let jointsReq = 0;
-function loadJoints() {
+function loadJoints(base = false) {
   const s = subject;
   if (!s) return;
   const mine = ++jointsReq;   // replies can cross when Claude drives quickly: only the newest one counts, or an old pose lands last and is saved back over the new
   api(`/joints?subject=${encodeURIComponent(s)}`).then((d) => {
     if (s !== subject || mine !== jointsReq) return;
     const next = (d.joints ?? []).map(normalizeJoint);
-    if (JSON.stringify(next) !== JSON.stringify(joints)) { setJoints(next); commit(); }
+    if (JSON.stringify(next) !== JSON.stringify(joints)) { setJoints(next); if (base) baseline(); commit(); }
     jointsSaved = JSON.stringify(joints);   // this is what the server holds: nothing to write back
-    if (JSON.stringify(d.states ?? []) !== JSON.stringify(states)) { states = d.states ?? []; commit(); }
+    if (JSON.stringify(d.states ?? []) !== JSON.stringify(states)) { states = d.states ?? []; if (base) baseline(); commit(); }
     renderStates();
   }).catch(() => {});
 }
@@ -2349,14 +2370,16 @@ function recallState(s) {
   if (s.mode && s.mode !== ui.mode) setMode(s.mode);
   $('#explode').value = s.explode ?? 0;
   for (const j of joints) { const v = s.joints?.[j.id]; if (v) { j.value = v[0] ?? j.value; if (v[1] != null) j.value2 = v[1]; if (v[2] != null) j.value3 = v[2]; } }
-  for (const m of model.children) { const p = s.parts?.[partKey(m)]; m.userData.exTo = p?.exTo ? new THREE.Vector3(...p.exTo) : undefined; m.userData.place = placeOf(p?.place); }
+  const keys = bodyKeys();
+  for (const m of model.children) { const p = s.parts?.[keys.get(m)]; m.userData.exTo = p?.exTo ? new THREE.Vector3(...p.exTo) : undefined; m.userData.place = placeOf(p?.place); }
   applyExplode(); renderJoints(); saveJoints(); commit();
   say(`state: ${s.name}`);
 }
 let statesTimer = null;
 function saveStates() {
   clearTimeout(statesTimer);
-  statesTimer = setTimeout(() => { if (subject) api('/joints', { method: 'PUT', body: { subject, states, from: clientId } }).catch(() => {}); }, 400);
+  const s = subject, kept = JSON.stringify(states);
+  statesTimer = setTimeout(() => { if (s) api('/joints', { method: 'PUT', body: { subject: s, states: JSON.parse(kept), from: clientId } }).catch(() => {}); }, 400);
 }
 const STATE_FOLD = 'cadgang.statesFold';
 function renderStates() {
@@ -2678,6 +2701,7 @@ async function openBuffers(files) {
   if (files.length === 1 && PROJECT_EXT.test(files[0].name)) return openProject(files[0].buffer, files[0].name);
   const t0 = performance.now(), ticket = ++loadTicket;
   clearModel();
+  notLive();
   subject = files.map((f) => f.name).join('|');   // bytes have no path: markups attach by name
   announce(); renderTabs(); syncCellsPane();
 
@@ -2705,6 +2729,9 @@ let attached = new Set();   // the paths the live document on screen attaches: a
 let replaced = [];   // [{file, words}] an attached file and the words naming the cells' bodies it draws in full: those are unticked (listBodies)
 const attachedParts = new Map();   // path -> {key, buf, parts}: an attached file as last read and placed. A cell edit reloads the window, and a board of thousands of bodies is not read again for it
 let loadSeq = 0, loading = false, liveKey;   // liveKey: the cell session this window shows live (null = the app's own project), undefined on a file
+/** A dropped file or a project takes the window: it is no longer the live document that was there. That one's attachments
+ *  went on unticking the new file's bodies, and Claude's next build drew its draft over it and reopened the address. */
+function notLive() { liveKey = undefined; attached = new Set(); replaced = []; attachedParts.clear(); }
 window.cadgangOpen = async function cadgangOpen(paths, { keep = false } = {}) {
   paths = [].concat(paths);
   // Another file is on screen (or on its way): this one gets its own tab, or its own window in the Mac app (the
@@ -3017,14 +3044,19 @@ function renderTabs() {
 function setTabs(tabs) { tabList = tabs; renderTabs(); if (following) followTo(tabs.find((t) => t.active)?.subject); }
 function markupChanged(items) {
   clearTimeout(markupTimer);
+  const s = subject;
   markupTimer = setTimeout(() => {
-    if (subject) api('/markup', { method: 'PUT', body: { subject, markups: items } }).catch((e) => say(e.message, true));
+    if (s) api('/markup', { method: 'PUT', body: { subject: s, markups: items } }).catch((e) => say(e.message, true));
     postSnapshot();
   }, 400);
 }
-function loadMarkup() {
-  if (!subject) return;
-  api(`/markup?subject=${encodeURIComponent(subject)}`).then((d) => { markup.load(d.markups); commit(); }).catch(() => {});
+// base (a file just loaded): what the server holds is where undo starts, as loadParts has it. It was a step of its own, and
+// one ⌘Z too many walked back to "no marks" and saved that over the file's markups (and joints, and states).
+const baseline = () => { history.list = []; history.i = -1; };
+function loadMarkup(base = false) {
+  const s = subject;
+  if (!s) return;
+  api(`/markup?subject=${encodeURIComponent(s)}`).then((d) => { if (s !== subject) return; markup.load(d.markups); if (base) baseline(); commit(); }).catch(() => {});
 }
 // The server is working for someone else (a Claude session building cells): say so where the user is looking,
 // since a load in this tab waits behind it. Only past 400 ms, so quick requests never flash it.
@@ -3828,6 +3860,7 @@ window.cadgangSaveTo = (p) => { if (p) writeProject(p); };   // the shell's Save
 async function openProject(buffer, name, path = '') {
   say(`loading ${name}…`); progressStart(name);
   try {
+    notLive();
     subject = path || `project:${name}`;   // markups come from the file itself
     announce(); renderTabs(); syncCellsPane();
     await loadBundle(buffer);
@@ -3993,7 +4026,9 @@ function commit() {
   const s = snap();
   if (s === history.list[history.i]) return;
   rerender();
-  history.list.splice(history.i + 1); history.list.push(s); history.i = history.list.length - 1;
+  history.list.splice(history.i + 1); history.list.push(s);
+  if (history.list.length > 200) history.list.shift();   // ponytail: each step is the whole state as text (725 KB at 14,000 bodies, plus every picture mark), so not without end; a byte budget if 200 is ever too few or too many
+  history.i = history.list.length - 1;
   try { localStorage.setItem(PREFS_KEY, JSON.stringify({ look: ui.look, edges: ui.edges, wire: ui.wire, grid: ui.grid, ruler: ui.ruler, units: ui.units, scroll: ui.scroll, light: ui.light, ground: ui.ground, color: ui.color, ortho: ui.ortho, mode: ui.mode, tips: ui.tips })); } catch {}
   saveDisplay();
 }

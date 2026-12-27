@@ -66,6 +66,11 @@ let importRoot = process.cwd();
 /** The folder importStep reads from: the project folder, set by the server. */
 export function setImportRoot(dir) { importRoot = path.resolve(dir || process.cwd()); }
 const importCache = new Map(); // full path -> { mtime, solids (untracked, never freed) }
+/** Which file `file` is and which version of it: what a cache above this one (the cell API's, a cell's result) keys an import by. */
+export function importStamp(file) {
+  const full = path.resolve(importRoot, String(file));
+  try { const st = fs.statSync(full); return `${full}|${st.mtimeMs}|${st.size}`; } catch { return full; }
+}
 
 /**
  * An exact solid from a STEP file in the project folder, untouched: body `i`
@@ -440,23 +445,23 @@ export function scoped(fn) {
 }
 
 export function translate(shape, [x, y, z]) {
-  return attempt('translate', () => track(borrow(shape, 'shape').translate(x, y, z)));
+  return attempt('translate', () => setParts(track(borrow(shape, 'shape').translate(x, y, z)), partsOf(shape)));   // a moved part keeps its name and colour
 }
 
 export function rotate(shape, angle, axis = [0, 0, 1], origin = [0, 0, 0]) {
-  return attempt('rotate', () => track(borrow(shape, 'shape').rotate(angle, origin, axis)));
+  return attempt('rotate', () => setParts(track(borrow(shape, 'shape').rotate(angle, origin, axis)), partsOf(shape)));
 }
 
 export function scale(shape, factor, origin = [0, 0, 0]) {
   if (factor <= 0) throw new GraphError('Scale must be greater than zero');
-  return attempt('scale', () => track(borrow(shape, 'shape').scale(factor, origin)));
+  return attempt('scale', () => setParts(track(borrow(shape, 'shape').scale(factor, origin)), partsOf(shape)));
 }
 
 /** Mirror across a plane; `keep: true` fuses the mirror image onto the original, as Fusion's Mirror does. */
 export function mirror(shape, plane = 'XY', origin = [0, 0, 0], { keep = false } = {}) {
   return attempt('mirror', () => {
     const image = track(borrow(shape, 'shape').mirror(plane, origin));
-    return keep ? track(borrow(shape, 'shape').fuse(image)) : image;
+    return keep ? track(borrow(shape, 'shape').fuse(image)) : setParts(image, partsOf(shape));
   });
 }
 
@@ -657,8 +662,12 @@ export function thread(shape, query, pitch, { depth = null, lefthand = false, le
     const h = depth ?? 0.6134 * pitch;
     if (!(h > 0 && h < radius)) throw new GraphError('thread depth must be positive and less than the radius');
     const onAxis = (p) => vadd(origin, vmul(direction, vdot(vsub(p, origin), direction)));
-    const lo = vdot(vsub(d.bbox.min, origin), direction);
-    const hi = vdot(vsub(d.bbox.max, origin), direction);
+    // The face's extent along its axis. Its box's corners give it only when the axis runs along X, Y or Z: on a boss
+    // tilted 45° they put the thread a radius past each end. Otherwise: points along the face's own edges.
+    const read = (v) => { const out = [v.x, v.y, v.z]; v.delete?.(); return out; };
+    const axial = direction.some((c) => Math.abs(c) > 1 - 1e-9) ? [d.bbox.min, d.bbox.max].map((p) => vdot(vsub(p, origin), direction))
+      : element.edges.flatMap((e) => { track(e); return [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map((t) => vdot(vsub(read(e.pointAt(t)), origin), direction)); });
+    const lo = Math.min(...axial), hi = Math.max(...axial);
     const start = Math.min(lo, hi);
     const span = length ?? Math.abs(hi - lo);
     if (!(span > 0)) throw new GraphError('thread: the face has no length along its axis');

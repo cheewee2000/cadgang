@@ -16,7 +16,7 @@ import crypto from 'node:crypto';
 import { fork, execFileSync } from 'node:child_process';
 import express from 'express';
 import { WebSocketServer } from 'ws';
-import { viewRouter, mayReadLocal, pickDrawingPage } from './view.js';
+import { viewRouter, mayReadLocal, isThisComputer, sameSite, pickDrawingPage } from './view.js';
 import { CellDocument } from '../core/cells.js';
 import { SoftgoodsDocument } from '../core/softgoods-document.js';
 import { softgoodsRouter } from './softgoods.js';
@@ -39,7 +39,7 @@ const app = express();
 const json = express.json({ limit: '10mb' });
 app.use((req, res, next) => (req.path.startsWith('/api/cells') ? next() : json(req, res, next)));   // a cells body streams through to its kernel
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ server, path: '/ws', verifyClient: ({ req }) => sameSite(req) });   // not a page on another site: broadcasts carry file paths and cell documents
 
 /** JSON-stringify an object and send it to every open WebSocket client — except an `open` or a
  *  screen request, which go to the page the user last touched: tabs and windows share this server.
@@ -60,8 +60,14 @@ function broadcast(obj) {
 app.use('/api', (req, res, next) => {
   res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.set('Expires', '0');
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !sameSite(req)) return res.status(403).json({ error: 'A page on another site cannot write to CADgang' });
   next();
 });
+// A cell is code, run in the kernel process, and its sandbox is no security boundary (src/core/sandbox.js). So writing
+// cells, naming a project folder and exporting into one are for the person at this computer: not the LAN (an iPad
+// following along only reads) and not a visitor to a hosted copy.
+const thisComputerOnly = (req, res) => isThisComputer(req) || (res.status(403).json({ error: 'Only from the computer CADgang runs on' }), false);
+app.use('/api/cells', (req, res, next) => { if ((req.method === 'GET' && !req.get('x-cadgang-project') && !req.path.startsWith('/export')) || thisComputerOnly(req, res)) next(); });
 /** This machine's first LAN IPv4: an iPad on the same Wi-Fi reaches the viewer at http://<lan>:PORT/view?follow. */
 // Only the desktop app lets a LAN client open local paths (mayReadLocal), so only it offers the link.
 const lan = () => process.env.CADGANG_DESKTOP === '1' && Object.values(os.networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal)?.address || null;
@@ -163,9 +169,10 @@ function setProject(dir) {
 if (project.dir) setProject(project.dir);
 app.get('/api/project', (req, res) => res.json({ dir: project.dir, cells: cells.filePath }));
 app.post('/api/project', (req, res, next) => {
+  if (!thisComputerOnly(req, res)) return;
   try {
     // ifUnset (the MCP server on connect): never swap a document someone is working in for a folder that merely came up.
-    if (req.body?.ifUnset && (appRevision(), cells.cells.length)) return res.json({ dir: project.dir, cells: cells.filePath, kept: true });
+    if (req.body?.ifUnset && (appRevision(), cells.cells.length || softgoods.data.patterns.length)) return res.json({ dir: project.dir, cells: cells.filePath, kept: true });
     setProject(String(req.body?.dir || '')); res.json({ dir: project.dir, cells: cells.filePath });
   } catch (e) { next(e); }
 });
@@ -315,6 +322,9 @@ wss.on('connection', (ws) => {
   ws.on('close', () => { if (ws.subject) broadcastTabs(); });
 });
 
+// The port taken (another copy runs): leave. Exit 0 so supervise.js does not start this one again; the Mac shell sees it gone.
+// (ws passes the server's error on as its own, and throws when nobody listens there: so both.)
+for (const s of [wss, server]) s.on('error', (e) => { console.error(e.stack || e); process.exit(e.code === 'EADDRINUSE' ? 0 : 1); });
 server.listen(PORT, () => console.log(`CADgang ${VERSION} at http://localhost:${PORT} (data: ${DATA})`));
 // The Mac app sets up Claude Code on its first launch (the cadgang-notes mod); a dev server leaves it alone.
 if (process.env.CADGANG_DESKTOP === '1') setupClaude({ dataDir: DATA, root: ROOT }).catch(() => {});

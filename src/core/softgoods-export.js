@@ -76,9 +76,20 @@ export function cutContours(pattern, { curveStep = 2, miterLimit = 4 } = {}) {
     const probe = edges[0].a, depth = loops.filter((other, i) => i !== loopIndex && Math.abs(signedArea(other)) > Math.abs(signedArea(edges)) && pointInEdges(other, probe)).length;
     const materialSide = depth % 2 ? -1 : 1, winding = signedArea(edges) >= 0 ? 1 : -1, side = materialSide * winding;
     const shifted = edges.map((e) => { const d = sub2(e.b, e.a), l = Math.hypot(...d), n = [side * d[1] / l, -side * d[0] / l], o = mul2(n, e.allowance); return { ...e, p: add2(e.a, o), q: add2(e.b, o), d }; });
+    // At an inside corner the offset edges nearest it are swallowed by their neighbours: one whose two corners come
+    // out in the wrong order is gone from the cut line. Left in, the 2 mm chords of a curve running into an inside
+    // corner drew a slit across the next edge's seam allowance to its stitch line, or the export refused the piece.
+    for (let changed = true; changed && shifted.length > 3;) {
+      changed = false;
+      for (let i = 0; i < shifted.length; i++) {
+        const n = shifted.length, prev = shifted[(i + n - 1) % n], cur = shifted[i], next = shifted[(i + 1) % n];
+        const a = intersection(prev.p, prev.d, cur.p, cur.d), b = intersection(cur.p, cur.d, next.p, next.d);
+        if (a && b && (b[0] - a[0]) * cur.d[0] + (b[1] - a[1]) * cur.d[1] < 0) { shifted.splice(i, 1); changed = true; break; }
+      }
+    }
     const points = [];
     for (let i = 0; i < shifted.length; i++) {
-      const prev = shifted[(i + shifted.length - 1) % shifted.length], cur = shifted[i], hit = intersection(prev.p, prev.d, cur.p, cur.d), corner = edges[i].a, limit = miterLimit * Math.max(1, prev.allowance, cur.allowance);
+      const prev = shifted[(i + shifted.length - 1) % shifted.length], cur = shifted[i], hit = intersection(prev.p, prev.d, cur.p, cur.d), corner = cur.a, limit = miterLimit * Math.max(1, prev.allowance, cur.allowance);
       if (hit && Math.hypot(hit[0] - corner[0], hit[1] - corner[1]) <= limit) points.push(hit);
       else { if (!points.length || !close2(points.at(-1), prev.q)) points.push(prev.q); if (!close2(points.at(-1), cur.p)) points.push(cur.p); }
     }

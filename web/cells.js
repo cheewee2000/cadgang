@@ -142,6 +142,7 @@ function setGeometry(mesh) {
 
 const orbit = { yaw: -0.6, pitch: 0.5, dist: 160, target: new THREE.Vector3(0, 0, 0) };
 function applyCamera() {
+  orbit.pitch = Math.max(-1.45, Math.min(1.45, orbit.pitch));   // the drag clamps; a two-finger scroll past overhead did not, and the view snapped half a turn
   const cp = Math.cos(orbit.pitch), sp = Math.sin(orbit.pitch);
   camera.position.set(
     orbit.target.x + orbit.dist * cp * Math.sin(orbit.yaw),
@@ -225,7 +226,7 @@ async function doPick(e) {
     await api(`/${encodeURIComponent(pick.cell)}/selections/${encodeURIComponent(pick.name)}`,
       { method: 'POST', body });
     say(`picked ${pick.type} for ${pick.cell}.${pick.name}`);
-    pick = null;
+    setPick(null);   // not `pick = null`: the viewport kept its crosshair and outline for the life of the page
     await refresh();
   } catch (err) {
     say(err.message, true);
@@ -986,7 +987,7 @@ async function refreshOnce({ structural }) {
     pendingPicks = (await api('/pending')).pending;
     // A pick that got answered elsewhere (by Claude, or in another tab) should
     // drop this window out of pick mode rather than leave it waiting.
-    if (pick && !pendingPicks.some((p) => p.cell === pick.cell && p.name === pick.name)) pick = null;
+    if (pick && !pendingPicks.some((p) => p.cell === pick.cell && p.name === pick.name)) setPick(null);
   } catch {
     pendingPicks = [];
   }

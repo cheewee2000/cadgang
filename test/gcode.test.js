@@ -143,3 +143,12 @@ test('gcode: parts that overlap, or sit closer than the bit, are named; the same
   assert.equal(holes.warnings.filter((w) => /too small/.test(w)).length, 1);
   assert.match(holes.warnings.join(' '), /\(2 times\)/);
 });
+
+test('gcode: a part nested in another part\'s window is cut before the window frees the offcut it sits on', () => {
+  const sq = (h) => RECT(50 - h, 50 - h, 50 + h, 50 + h);   // a 100 frame, a 60 window in it, a 40 part in the window
+  const job = planJob(readDrawing(dxf([...sq(50), ...sq(30), ...sq(20)])), { toolDiameter: 3, depth: 6, thickness: 6, stepdown: 3, feed: 600 });
+  const widths = []; let cur = null;
+  for (const m of job.moves) { if (m.g === 0) { if (cur) widths.push(Math.round(cur.max - cur.min)); cur = null; continue; } cur ??= { min: Infinity, max: -Infinity }; cur.min = Math.min(cur.min, m.x); cur.max = Math.max(cur.max, m.x); }
+  if (cur) widths.push(Math.round(cur.max - cur.min));
+  assert.deepEqual(widths.filter((w, i) => w !== widths[i - 1]), [43, 57, 103], 'the 40 part, then the 60 window, then the outside');
+});

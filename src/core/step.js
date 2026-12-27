@@ -10,6 +10,7 @@
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,7 +74,7 @@ const hasNative = () => process.env.CADGANG_WASM !== '1' && fs.existsSync(native
 async function readNative(buffer, name, linearDeflection, angularDeflection, timeoutMs) {
   const ext = String(name).toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
   const fmt = ext === 'igs' || ext === 'iges' ? 'iges' : ext === 'brep' ? 'brep' : 'step';
-  const tmp = path.join(os.tmpdir(), `cadgang-${process.pid}-${Date.now()}.${fmt}`);
+  const tmp = path.join(os.tmpdir(), `cadgang-${process.pid}-${randomUUID()}.${fmt}`);
   await fs.promises.writeFile(tmp, buffer);
   try {
     const out = await new Promise((resolve, reject) => execFile(native(), [fmt, tmp, String(linearDeflection), String(angularDeflection)],

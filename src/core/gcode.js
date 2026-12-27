@@ -105,6 +105,9 @@ export function planJob(d, o) {
   const tabs = o.tabs && { count: Math.max(1, Math.round(o.tabs.count ?? 4)), width: +(o.tabs.width ?? 6), height: +(o.tabs.height ?? 2) };
   const through = (depth) => o.thickness == null || depth >= o.thickness;
   const features = [], small = [], open = {};
+  // Innermost first: a part nested in another part's window is cut while the offcut it sits on is still held. (Holes
+  // before outsides, as ever; with a third level the window waited its turn and the part inside was cut on a loose slug.)
+  const innermost = Math.max(1, ...closed.filter((c) => c.op === 'profile').map((c) => c.level));
   for (const it of items) {
     if (it.op === 'drill') {
       if (!it.closed) { warnings.push(`An open line on layer ${it.layer} can't be drilled; left out.`); continue; }
@@ -129,7 +132,7 @@ export function planJob(d, o) {
     if (!paths.length) { small.push(it); continue; }
     for (const p of paths) {
       const q = ccw(p), pts = outside !== climb ? q : [...q].reverse();   // conventional: outside anticlockwise, holes clockwise
-      features.push({ kind: 'loop', pts, outside, depth: it.depth, order: outside ? 2 : 1, tabs: outside && tabs && through(it.depth) ? tabs : null });
+      features.push({ kind: 'loop', pts, outside, depth: it.depth, order: 1 + innermost - it.level, tabs: outside && tabs && through(it.depth) ? tabs : null });
     }
   }
   // A hole the bit's own size is plunged; a smaller one can't be cut with this bit.
