@@ -706,13 +706,16 @@ const DISK_CACHE = process.env.CADGANG_DISK_CACHE !== '0';
 const DISK_CACHE_FILES = 400;   // ponytail: newest-by-mtime count cap, a byte budget if a project's cache folder ever matters
 // Under ~/Library/Caches, not beside the document: a project folder lives in Dropbox, and a cache does not belong there.
 const diskDir = (doc) => DISK_CACHE && doc.filePath ? path.join(os.homedir(), 'Library', 'Caches', 'cadgang', 'cells', crypto.createHash('sha1').update(path.resolve(doc.filePath)).digest('hex').slice(0, 16)) : null;
+// A part on disk is good for the version that built it: a kernel fix changes what the same code makes (a thread's length, a
+// fillet), and the old shape came back for it. The first open after an update builds again.
+const APP = (() => { try { return JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version; } catch { return ''; } })();
 const diskName = (key) => key.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 function diskWrite(dir, key, { shape, kids, logs, checks, flats, id }) {
   try {
     fs.mkdirSync(dir, { recursive: true });
     const base = path.join(dir, diskName(key));
     fs.writeFileSync(base + '.brep', brepToBuffer(shape));
-    fs.writeFileSync(base + '.json', JSON.stringify({ id, kids, logs, checks, flats, parts: partsOf(shape) }));
+    fs.writeFileSync(base + '.json', JSON.stringify({ app: APP, id, kids, logs, checks, flats, parts: partsOf(shape) }));
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.brep'));
     if (files.length > DISK_CACHE_FILES) {
       const at = (f) => { try { return fs.statSync(path.join(dir, f)).mtimeMs; } catch { return 0; } };
@@ -725,6 +728,7 @@ function diskRead(dir, key) {
   if (!fs.existsSync(base + '.brep')) return null;
   try {
     const meta = JSON.parse(fs.readFileSync(base + '.json', 'utf8'));
+    if (meta.app !== APP) return null;
     const shape = setParts(brepFromBuffer(fs.readFileSync(base + '.brep')), meta.parts); shape.__key = key;
     const entry = { shape, kids: meta.kids, logs: meta.logs || [], checks: meta.checks || [], flats: meta.flats || [], id: meta.id };
     if (resultCache.size >= RESULT_CACHE_LIMIT) forget(resultCache.keys().next().value);
