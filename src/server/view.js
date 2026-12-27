@@ -50,10 +50,29 @@ export const CAD_EXT = /\.(step|stp|iges|igs|brep)$/i;
  * stamps X-Forwarded-For) is the user at this computer.
  */
 export function mayReadLocal(req) {
-  if (DESKTOP) return true;
+  if (!hostIsOurs(req)) return false;
+  return DESKTOP || isThisComputer(req);
+}
+/** The user at this computer, whatever the mode: the desktop app lets the LAN read (an iPad follows along), and
+ *  what runs code or names folders (cells, the project) is not for the LAN either. */
+export function isThisComputer(req) {
   const ip = String(req.socket?.remoteAddress || req.ip || '');
   const loopback = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
-  return loopback && !req.headers['x-forwarded-for'] && !req.headers['x-real-ip'];
+  return loopback && !req.headers['x-forwarded-for'] && !req.headers['x-real-ip'] && hostIsOurs(req);
+}
+// A page on another site can point its own name at 127.0.0.1 (DNS rebinding) and its requests then arrive from
+// loopback. It cannot make the name an address, localhost or this machine's: no Host (not a browser) passes.
+const HOSTNAMES = [os.hostname().toLowerCase()].flatMap((h) => [h, h.replace(/\.local$/, ''), `${h.replace(/\.local$/, '')}.local`]);
+function hostIsOurs(req) {
+  const h = String(req.headers?.host || '').toLowerCase().replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+  return !h || h === 'localhost' || net.isIP(h) !== 0 || HOSTNAMES.includes(h);
+}
+/** A browser names the page's site in Origin: a page on another site may not write here, or listen, for the user.
+ *  Behind the proxy the Host is the proxy's own and X-Forwarded-Host the site's. */
+export function sameSite(req) {
+  const o = req.headers?.origin;
+  if (!o) return true;
+  try { const h = new URL(o).host; return h === req.headers.host || h === req.headers['x-forwarded-host']; } catch { return false; }
 }
 
 async function localFile(req) {
@@ -152,7 +171,11 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
   let latest = null;      // { png: Buffer, camera, subject, at }
   const shots = new Map();   // subject → its newest snapshot: each Claude session gets the tab showing its own project
   let waiters = [];
-  const subjectOf = (req) => String(req.query.subject || req.body?.subject || latest?.subject || '');
+  // With no file named: the asking Claude session's own (the newest frame of a file in its folder, as /screen answers),
+  // else the window that last posted. A session's notes, joints and renames went to whichever window was touched last.
+  const subjectOf = (req) => String(req.query.subject || req.body?.subject || shotFor(req.get('x-cadgang-project'))?.subject || '');
+  // Express 4 leaves a request open when an async handler throws: answer it.
+  const safe = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 
   r.get('/markup', (req, res) => { const subject = subjectOf(req); res.json({ subject, markups: readMarkup(subject) }); });
   // OPEN MARKUPS, for the cadgang-notes Claude Code mod: it asks every few seconds and hands new ones to its
@@ -173,7 +196,7 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
     const next = markups.map((m) => (m.done || m.working ? m : { ...m, working: true }));
     fsSync.writeFileSync(markupPath(subject), JSON.stringify(next)); wrote(subject, next);
   };
-  r.get('/markup/open', async (req, res) => {
+  r.get('/markup/open', safe(async (req, res) => {
     if (req.query.wait && Number(req.query.since) === rev) await new Promise((done) => {
       const go = () => { clearTimeout(timer); waiting.delete(go); done(); };
       const timer = setTimeout(go, Math.min(Number(req.query.wait) || 0, 25) * 1000);
@@ -188,7 +211,7 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
       .filter((f) => f.ids.length);
     if (req.query.brief === '1') for (const f of files) { f.brief = await brief(f.subject, readMarkup(f.subject).filter((m) => !m.done)); began(f.subject); }
     res.json({ rev, files });
-  });
+  }));
   // THE BRIEF: a file's open markups as Claude reads them, with the note. On a live cell document each note comes
   // with the edges it points at and the code of the cell that makes that body (the kernel's /pointed), so the
   // first thing Claude does is the edit: finding those took it three calls, and each call is a model turn.
@@ -234,7 +257,7 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
     try {
       const subject = subjectOf(req);
       if (!subject) throw Object.assign(new Error('No file is open to attach markups to'), { status: 400 });
-      const markups = Array.isArray(req.body?.markups) ? req.body.markups : [];
+      const markups = Array.isArray(req.body?.markups) ? req.body.markups.filter((m) => m && typeof m === 'object') : [];
       fsSync.mkdirSync(path.dirname(markupPath(subject)), { recursive: true });
       fsSync.writeFileSync(markupPath(subject), JSON.stringify(markups));
       wrote(subject, markups);
@@ -286,6 +309,7 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
   // CAPTURE: the page's clean picture, written straight to the Desktop with no dialog. A name already there gets -2, -3…
   r.post('/capture', express.raw({ type: 'image/png', limit: '200mb' }), async (req, res, next) => {
     try {
+      if (!mayReadLocal(req)) throw Object.assign(new Error('Capture writes to this computer\'s Desktop: only from the desktop app'), { status: 403 });
       const png = req.body;
       if (!Buffer.isBuffer(png) || png.subarray(0, 8).toString('latin1') !== '\x89PNG\r\n\x1a\n') throw Object.assign(new Error('Send the picture as the raw image/png body'), { status: 400 });
       const base = path.basename(String(req.query.name || '')).replace(/\.png$/i, '').replace(/[^\w.-]+/g, '_').replace(/^\.+/, '') || 'cadgang';
@@ -302,9 +326,10 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
       const m = /^data:image\/png;base64,(.+)$/.exec(String(req.body?.png || ''));
       if (!m) throw Object.assign(new Error('png must be a data:image/png;base64 URL'), { status: 400 });
       const was = latest?.subject;
-      latest = { png: Buffer.from(m[1], 'base64'), camera: req.body.camera ?? null, subject: req.body.subject ?? null, at: new Date().toISOString() };
+      latest = { png: Buffer.from(m[1], 'base64'), camera: req.body.camera ?? null, subject: req.body.subject == null ? null : String(req.body.subject), at: new Date().toISOString() };
       if (latest.subject !== was) broadcast({ type: 'subject', subject: latest.subject });   // a ?follow page opens it too
-      shots.set(latest.subject, latest);
+      shots.delete(latest.subject); shots.set(latest.subject, latest);
+      for (const k of shots.keys()) { if (shots.size <= 16) break; shots.delete(k); }   // a frame per file ever opened stayed for the life of the server: the 16 newest
       try { fsSync.mkdirSync(dataDir, { recursive: true }); fsSync.writeFileSync(path.join(dataDir, 'screen.png'), latest.png); } catch {}
       const w = waiters; waiters = [];
       for (const fn of w) fn();
@@ -383,7 +408,7 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
   const screenJson = (s) => s && { at: s.at, subject: s.subject, camera: s.camera, png: s.png.toString('base64') };
   // A question only the page can answer (it holds the meshes): the first page with the file answers.
   const asks = new Map();   // id → resolve
-  r.post('/ask', async (req, res) => {
+  r.post('/ask', safe(async (req, res) => {
     const id = crypto.randomUUID(), wait = Math.min(120, Math.max(1, parseFloat(req.query.wait || '20')));
     const answer = await new Promise((done) => {
       const t = setTimeout(() => { asks.delete(id); done(null); }, wait * 1000);
@@ -393,10 +418,10 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
     if (!answer) return res.status(504).json({ error: 'No CADgang window with this file answered: is it open?' });
     if (answer.error) return res.status(400).json({ error: answer.error });
     res.json(answer.result);
-  });
+  }));
   r.post('/answer', (req, res) => { asks.get(String(req.body?.id))?.(req.body); res.json({ ok: true }); });
 
-  r.get('/screen', async (req, res) => {
+  r.get('/screen', safe(async (req, res) => {
     const dir = req.query.dir ? String(req.query.dir) : null;
     if (req.query.fresh === '1') {
       const wait = Math.min(10, Math.max(0.2, parseFloat(req.query.wait || '3')));
@@ -413,7 +438,7 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
     }
     const s = shotFor(dir);
     res.json({ screen: screenJson(s), fresh: false, markups: readMarkup(s?.subject), pendingFeedback: feedback.length });
-  });
+  }));
   r.get('/screen.png', (req, res) => latest ? res.type('png').send(latest.png) : res.status(404).json({ error: 'No snapshot yet — open the app' }));
 
   r.post('/open', (req, res, next) => {
@@ -430,7 +455,7 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
   let drawingRequest = null, drawing = null, drawingWaiters = [];
   r.post('/drawing/request', (req, res) => { drawingRequest = { ...req.body, at: new Date().toISOString() }; res.json({ ok: true }); });
   r.get('/drawing/request', (req, res) => res.json({ request: drawingRequest, drawing: drawing && { path: drawing.path, at: drawing.at } }));
-  r.post('/drawing/make', async (req, res) => {
+  r.post('/drawing/make', safe(async (req, res) => {
     const spec = req.body?.spec ?? req.body;
     const result = new Promise((done) => {
       const t = setTimeout(() => done({ error: 'The viewer did not answer in 90 s — is a file open in a CADgang window?' }), 90_000);
@@ -440,8 +465,10 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
     const r2 = await result;
     if (r2.error) return res.status(500).json({ error: r2.error });
     res.json({ path: r2.path, url: '/api/view/drawing' });
-  });
+  }));
   r.post('/drawing/result', express.json({ limit: '80mb' }), (req, res) => {
+    // /drawing serves what is posted here as a page of this site: not from a visitor to a hosted copy
+    if (!mayReadLocal(req)) return res.status(403).json({ error: 'Drawings are made in the desktop app' });
     const w = drawingWaiters; drawingWaiters = [];
     if (req.body?.error) { for (const fn of w) fn({ error: req.body.error }); return res.json({ ok: false }); }
     const subject = String(req.body?.subject || drawingRequest?.subject || '').split('|')[0];
