@@ -24,6 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { GraphError } from './errors.js';
 import { compileCell, normalizeParams } from './sandbox.js';
+import { importStamp } from './ops.js';
 import { cellApi, checkCellResult, clearMeasureMemo, clearShapeMemo, childKeys, adoptChildren, keptShape, cellShapes } from './cellapi.js';
 import { trackBrepShape, nameParts, partsOf, setParts, brepHeapBytes, BREP_ROOM_BYTES, beginBrepScope, settleBrep, progress, brepToBuffer, brepFromBuffer } from './brep.js';
 
@@ -674,9 +675,13 @@ const RESULT_CACHE_LIMIT = 48; // ponytail: count cap, not bytes — a byte budg
 const resultCache = new Map();
 cellShapes.of = (k) => resultCache.get(k)?.shape ?? null;   // a moved copy of this part is meshed as this part's mesh, moved (cellapi.js)
 
+// ponytail: the files a cell imports are read off its code, so a name built at run time (importStep(p.file)) is not seen
+// and that cell still answers from its cache when the file changes. Have the run report its imports if that comes up.
+const IMPORTS = /\bimportStep\(\s*(['"`])([^'"`$]+)\1/g;
 function cellKey(cell, inputKeys) {
+  const files = typeof cell.code === 'string' && cell.code.includes('importStep') ? [...cell.code.matchAll(IMPORTS)].map((m) => importStamp(m[2])) : [];
   return crypto.createHash('sha1').update(JSON.stringify([
-    cell.code, cell.kind, cell.params, cell.selections, cell.sketch, inputKeys,
+    cell.code, cell.kind, cell.params, cell.selections, cell.sketch, inputKeys, ...(files.length ? [files] : []),
   ])).digest('base64');
 }
 
@@ -855,7 +860,10 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
       entry.checks.push(...hit.checks.map((c) => ({ ...c })));
       entry.flats.push(...(hit.flats || []).map((f) => ({ ...f })));
       entry.cached = true;
-      results.set(cell.id, setParts(trackBrepShape(hit.shape.clone()), partsOf(hit.shape)));   // a clone keeps the part names
+      // a clone keeps the part names; but a part named for the cell that first built it (nameParts) is this cell's here:
+      // two cells with the same program are one cache entry, and the second came out named as the first
+      const named = partsOf(hit.shape)?.map((p) => (hit.id && hit.id !== cell.id && p.name === hit.id ? { ...p, name: cell.id } : p));
+      results.set(cell.id, setParts(trackBrepShape(hit.shape.clone()), named));
       results.get(cell.id).__key = key;   // the shape's identity for the measure memo (cellapi.js)
       if (hit.kids) adoptChildren(results.get(cell.id), () => hit.kids.map((k) => resultCache.get(k)?.shape ?? keptShape(k)));   // and its parts, while they are cached
       keys.set(cell.id, key);

@@ -200,6 +200,15 @@ test('thread cuts a helical groove on a boss and in a hole', () => inScope(() =>
   assert.ok(nv < ops.volume(nut) && nv > ops.volume(nut) * 0.9, `internal thread cut into the wall: ${nv}`);
 }));
 
+test('a thread on a boss that is not along X, Y or Z is the same thread', () => inScope(() => {
+  const base = ops.union(ops.box(40, 40, 5), ops.translate(ops.cylinder(5, 20), [0, 0, 5]));   // a plate with a boss, z 5..25
+  const straight = ops.thread(base, q.faces(base).cylindrical().ofRadius(5), 1.5);
+  const tilted = ops.rotate(base, 45, [0, 1, 0]);
+  const back = ops.rotate(ops.thread(tilted, q.faces(tilted).cylindrical().ofRadius(5), 1.5), -45, [0, 1, 0]);
+  near(ops.bbox(back).max[2], 25);   // it ran a radius past the end of the boss
+  assert.ok(Math.abs(ops.volume(back) - ops.volume(straight)) < 1, `${ops.volume(back)} against ${ops.volume(straight)}`);
+}));
+
 test('planes, axes and measures', () => inScope(() => {
   const p = ops.plane([0, 0, 5], [0, 0, 2]);
   assert.deepEqual(p.normal, [0, 0, 1]);

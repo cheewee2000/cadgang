@@ -20,6 +20,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import url from 'node:url';
 import v8 from 'node:v8';
@@ -64,14 +65,17 @@ let initPromise = null;
 async function loadOcct() {
   const srcPath = require.resolve(`replicad-opencascadejs/src/${OCCT_BUILD}.js`);
   const srcDir = path.dirname(srcPath);
-  const cacheDir = path.resolve(__dirname, '../../node_modules/.cache/cadgang');
-  const mjsPath = path.join(cacheDir, `${OCCT_BUILD}.mjs`);
-
-  fs.mkdirSync(cacheDir, { recursive: true });
-  const stale = !fs.existsSync(mjsPath) ||
-    fs.statSync(mjsPath).mtimeMs < fs.statSync(srcPath).mtimeMs ||
-    !fs.readFileSync(mjsPath, 'utf8').includes(GLUE_PATCH_MARK);
-  if (stale) fs.writeFileSync(mjsPath, patchGlue(fs.readFileSync(srcPath, 'utf8')));
+  // Not beside the code: in the Mac app that is inside the signed bundle, where a file added on first launch broke
+  // the seal (codesign --verify --strict) and a bundle that cannot be written (another account's, a read-only
+  // volume) had no kernel at all. Named by what it was made from, since apps of different versions share the folder.
+  const cacheDir = process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Caches', 'cadgang') : path.resolve(__dirname, '../../node_modules/.cache/cadgang');
+  const mjsPath = path.join(cacheDir, `${OCCT_BUILD}-${require('replicad-opencascadejs/package.json').version}-${fs.statSync(srcPath).size}-${GLUE_PATCH_MARK}.mjs`);
+  if (!fs.existsSync(mjsPath)) {
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const tmp = `${mjsPath}.${process.pid}`;
+    fs.writeFileSync(tmp, patchGlue(fs.readFileSync(srcPath, 'utf8')));
+    fs.renameSync(tmp, mjsPath);   // whole or absent: several kernels start at once
+  }
 
   const hadRequire = 'require' in globalThis;
   const hadDirname = '__dirname' in globalThis;
@@ -147,11 +151,21 @@ function patchBaseClassDestructors(OC) {
     return !$$.smartPtr && v;
   };
   OC.__cadgangFinalize = ($$) => isNoop($$) || isHandle($$) || isOwned($$);
+  // A builder (fillet, chamfer, shell, offset) and the validity analyzer carry the no-op destructor too and have no
+  // Nullify or Clear, so freeing their own bytes left everything they hold: every boolean runs the analyzer (isSound)
+  // and kept ~170 KB, and 800 fillets took the heap from 16 MB to 172. BRepBuilderAPI_Command's destructor is virtual,
+  // so the real `delete` of any Command class (a suffixed constructor class has it) destroys a builder whole.
+  const fuse = new OC.BRepAlgoAPI_Fuse_1(), deleteCommand = fuse.$$.ptrType.registeredClass.rawDestructor; fuse.delete();
+  const builders = new WeakMap();   // registeredClass → is a fillet/offset builder
+  const isBuilder = (rc) => { let v = builders.get(rc); if (v === undefined) builders.set(rc, v = /^BRep(FilletAPI|OffsetAPI)_/.test(rc.name) && OC.BRepBuilderAPI_Command.prototype.isPrototypeOf(rc.instancePrototype)); return v; };
+  const nothing = (() => { const b = new OC.TopoDS_Builder(), c = new OC.TopoDS_Compound(); b.MakeCompound(c); b.delete(); return c; })();   // what the analyzer is pointed at to let go of the shape it checked
   OC.__cadgangDestroy = ($$) => {
     if (!isNoop($$)) return false;
+    const rc = $$.ptrType.registeredClass;
+    if (isBuilder(rc)) { deleteCommand($$.ptr); return true; }
     // Let go of what the object holds first — a TopoDS_Shape its geometry, a TopLoc_Location its datum.
-    const h = Object.create($$.ptrType.registeredClass.instancePrototype, { $$: { value: $$ } });
-    try { if (typeof h.Nullify === 'function') h.Nullify(); else if (typeof h.Clear === 'function') h.Clear(); } catch { /* nothing held */ }
+    const h = Object.create(rc.instancePrototype, { $$: { value: $$ } });
+    try { if (rc.name === 'BRepCheck_Analyzer') h.Init(nothing, false, false); else if (typeof h.Nullify === 'function') h.Nullify(); else if (typeof h.Clear === 'function') h.Clear(); } catch { /* nothing held */ }
     OC._free($$.ptr);
     return true;
   };
