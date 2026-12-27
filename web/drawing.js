@@ -261,7 +261,7 @@ export function renderDrawing(spec, ctx) {
     const pos = [v.box.x0 - 2, v.box.y0 - 4 - DIM * v.stack.lead++], elbow = [pos[0] + 1.5, pos[1] + 1.2];
     svg.push(line(tip, elbow, 0.18), arrow(tip, elbow), line(elbow, [elbow[0] - tw(label, 3.5) - 3, elbow[1]], 0.18), text(pos[0], pos[1], label, 3.5, { anchor: 'end' }));
   };
-  for (const dm of measure.dims) {
+  for (const dm of measure.worldDims) {   // not .dims: those are in each body's own frame, and a dimension on a moved, jointed or exploded body was drawn off the part
     if (dm.kind === 'dist' || dm.kind === 'len') {
       const full = V3(dm.a).distanceTo(V3(dm.b)) * scale;
       for (const v of ortho) {

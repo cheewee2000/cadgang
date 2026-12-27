@@ -63,6 +63,7 @@ export function parseDxf(text, { THREE, NURBSCurve }) {
   /** A polyline with bulges: each bulge turns its segment into an arc. */
   function polyPts(verts, closed, flip) {
     const out = [];
+    if (!verts.length) return out;   // an empty polyline: nothing, not a drawing that fails to open
     const n = closed ? verts.length : verts.length - 1;
     for (let k = 0; k < Math.max(n, 0); k++) {
       const a = verts[k], b = verts[(k + 1) % verts.length];
@@ -121,7 +122,7 @@ export function parseDxf(text, { THREE, NURBSCurve }) {
           const n = Math.max(8, Math.ceil((p1 - p0) / (Math.PI * 2) * 96)), pts = [];
           for (let k = 0; k <= n; k++) {
             const p = p0 + (p1 - p0) * k / n, c = Math.cos(p), s = Math.sin(p);
-            pts.push([flip * (cx + mx * c - my * ratio * s), cy + my * c + mx * ratio * s, z]);
+            pts.push([cx + mx * c - flip * my * ratio * s, cy + my * c + flip * mx * ratio * s, z]);   // centre and major axis are world coordinates: only the turn follows the normal
           }
           push(layer, pts, matrix);
           break;
@@ -130,18 +131,18 @@ export function parseDxf(text, { THREE, NURBSCurve }) {
           const ctrl = zip(t, 10, 20, 30), fit = zip(t, 11, 21, 31), knots = nums(t, 40), w = nums(t, 41), degree = num(t, 71, 3);
           let curve = null;
           if (ctrl.length > degree && knots.length >= ctrl.length + degree + 1) {
-            curve = new NURBSCurve(degree, knots, ctrl.map((p, k) => new THREE.Vector4(p[0], p[1], p[2], w[k] ?? 1)));
+            curve = new NURBSCurve(degree, knots, ctrl.map((p, k) => new THREE.Vector4(p[0], p[1], p[2], w[k] ?? 1)), degree, ctrl.length);   // its own span: over all the knots a periodic spline ran far outside its control points
           } else if (fit.length > 1) {
             curve = new THREE.CatmullRomCurve3(fit.map((p) => new THREE.Vector3(...p)), !!(num(t, 70) & 1));
           }
-          if (curve) push(layer, curve.getPoints(Math.max(16, (ctrl.length || fit.length) * 8)).map((p) => [flip * p.x, p.y, p.z]), matrix);
+          if (curve) push(layer, curve.getPoints(Math.max(16, (ctrl.length || fit.length) * 8)).map((p) => [p.x, p.y, p.z]), matrix);   // world coordinates, whatever its normal
           break;
         }
         case 'INSERT': {
           const b = blocks.get(str(t, 2));
           if (!b || depth > 8) break;
-          const m = new THREE.Matrix4()
-            .makeTranslation(num(t, 10), num(t, 20), num(t, 30))
+          const m = new THREE.Matrix4().makeScale(flip, 1, 1)   // its point and turn are in its own plane, like an arc's
+            .multiply(new THREE.Matrix4().makeTranslation(num(t, 10), num(t, 20), num(t, 30)))
             .multiply(new THREE.Matrix4().makeRotationZ(num(t, 50) * Math.PI / 180))
             .multiply(new THREE.Matrix4().makeScale(num(t, 41, 1), num(t, 42, 1), num(t, 43, 1)))
             .multiply(new THREE.Matrix4().makeTranslation(-b.base[0], -b.base[1], -b.base[2]));

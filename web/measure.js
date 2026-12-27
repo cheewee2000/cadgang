@@ -194,7 +194,8 @@ export function createMeasure({ THREE, scene, renderer, getCamera, model, layer,
     // a polygonised arc steps evenly; a long chord beside tiny ones is a straight edge that happens to fit a huge circle
     let lo = Infinity, hi = 0;
     for (let k = 0; k + 1 < P.length; k++) { const ang = 2 * Math.asin(Math.min(1, P[k].distanceTo(P[k + 1]) / (2 * r))); lo = Math.min(lo, ang); hi = Math.max(hi, ang); }
-    if (hi > lo * 3 || lo < THREE.MathUtils.degToRad(0.2)) return null;
+    // nor is a rectangle or a hexagon a circle because its corners lie on one: no mesher steps a curve by more than 50° (an 8-sided hole is 45°)
+    if (hi > lo * 3 || lo < THREE.MathUtils.degToRad(0.2) || hi > THREE.MathUtils.degToRad(50)) return null;
     nrm.normalize();
     // in-plane axes along the world axes least aligned with the normal, for quadrants
     const axes = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)].sort((x, y) => Math.abs(x.dot(nrm)) - Math.abs(y.dot(nrm)));
@@ -312,7 +313,10 @@ export function createMeasure({ THREE, scene, renderer, getCamera, model, layer,
   }
 
   // ----------------------------------------------------------------- hover
-  function clearHl() { for (const o of [...hl.children]) { hl.remove(o); o.geometry?.dispose(); } }
+  // A face highlight borrows its body's own vertices (faceMesh): let go of them before the dispose, which would delete
+  // the body's buffer with it. The body was then drawn where it stood, whatever turned it (a ROTATE step) afterwards.
+  const drop = (o) => { if (o.userData.borrowed) o.geometry.deleteAttribute('position'); o.geometry?.dispose(); };
+  function clearHl() { for (const o of [...hl.children]) { hl.remove(o); drop(o); } }
   function marker(p, group, k = 0.004) {
     const s = new THREE.Mesh(new THREE.SphereGeometry(getOrbit().dist * k, 10, 8), new THREE.MeshBasicMaterial({ color: RED, depthTest: false }));
     s.position.copy(p); s.renderOrder = 4; group.add(s);
@@ -323,7 +327,7 @@ export function createMeasure({ THREE, scene, renderer, getCamera, model, layer,
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', mesh.geometry.getAttribute('position'));
     g.setIndex(new THREE.BufferAttribute(mesh.geometry.index.array.subarray(first * 3, (first + count) * 3), 1));
-    const fm = new THREE.Mesh(g, faceMat); fm.applyMatrix4(mesh.matrixWorld); fm.renderOrder = 4; group.add(fm);
+    const fm = new THREE.Mesh(g, faceMat); fm.userData.borrowed = true; fm.applyMatrix4(mesh.matrixWorld); fm.renderOrder = 4; group.add(fm);
   }
   function onHover(e) {
     if (!on) return;
@@ -423,8 +427,10 @@ export function createMeasure({ THREE, scene, renderer, getCamera, model, layer,
     }
     return { a: A.p, b: orthoSnap(A.p, B.p, bIsSnap, free) };
   }
-  /** Closest approach of two triangle sets: vertices of each against triangles of the other. */
+  /** Closest approach of two triangle sets: vertices of each against triangles of the other, and edge against edge.
+   *  Two rods that cross come nearest between two edges, far from any vertex: without those it read 47 for a gap of 10. */
   function closest(A, B) {
+    const pick = (F, cap) => { const step = Math.max(1, Math.ceil(F.tris.length / cap)), out = []; for (let i = 0; i < F.tris.length; i += step) out.push(F.tris[i]); return out; };
     const verts = (F) => { const step = Math.max(1, Math.ceil(F.tris.length * 3 / 400)), out = []; for (let i = 0; i < F.tris.length * 3; i += step) { const t = F.tris[Math.floor(i / 3)]; out.push([t.a, t.b, t.c][i % 3]); } return out; };
     let best = Infinity, a = A.centroid, b = B.centroid; const tmp = new THREE.Vector3();
     for (const [P, Q, swap] of [[A, B, false], [B, A, true]]) {
@@ -432,6 +438,24 @@ export function createMeasure({ THREE, scene, renderer, getCamera, model, layer,
         t.closestPointToPoint(v, tmp); const d = v.distanceToSquared(tmp);
         if (d < best) { best = d; [a, b] = swap ? [tmp.clone(), v] : [v, tmp.clone()]; }
       }
+    }
+    // ponytail: at most 130 triangles a face (390 edges), evenly taken; a finer search if a huge face reads long
+    const edges = (F) => pick(F, 130).flatMap((t) => [[t.a, t.b], [t.b, t.c], [t.c, t.a]]);
+    const EA = edges(A), EB = edges(B), u = new THREE.Vector3(), v = new THREE.Vector3(), w = new THREE.Vector3(), p = new THREE.Vector3(), q = new THREE.Vector3();
+    for (const [p1, q1] of EA) for (const [p2, q2] of EB) {   // closest points of two segments (Ericson, Real-Time Collision Detection 5.1.9)
+      u.subVectors(q1, p1); v.subVectors(q2, p2); w.subVectors(p1, p2);
+      const aa = u.dot(u), ee = v.dot(v), f = v.dot(w);
+      let s = 0, t = 0;
+      if (aa > 1e-18 && ee > 1e-18) {
+        const c = u.dot(w), bb = u.dot(v), den = aa * ee - bb * bb;
+        s = den > 1e-18 ? Math.min(1, Math.max(0, (bb * f - c * ee) / den)) : 0;
+        t = (bb * s + f) / ee;
+        if (t < 0) { t = 0; s = Math.min(1, Math.max(0, -c / aa)); } else if (t > 1) { t = 1; s = Math.min(1, Math.max(0, (bb - c) / aa)); }
+      } else if (ee > 1e-18) t = Math.min(1, Math.max(0, f / ee));
+      else if (aa > 1e-18) s = Math.min(1, Math.max(0, -u.dot(w) / aa));
+      p.copy(p1).addScaledVector(u, s); q.copy(p2).addScaledVector(v, t);
+      const d = p.distanceToSquared(q);
+      if (d < best) { best = d; a = p.clone(); b = q.clone(); }
     }
     return { a, b };
   }
@@ -476,7 +500,7 @@ export function createMeasure({ THREE, scene, renderer, getCamera, model, layer,
     add({ kind: 'dist', a: r.a.toArray(), b: r.b.toArray() }, swap ? ent.mesh : pending.mesh, swap ? pending.mesh : ent.mesh);
     pending = null; clearSel();
   }
-  function clearSel() { for (const o of [...sel.children]) { sel.remove(o); o.geometry?.dispose(); } }
+  function clearSel() { for (const o of [...sel.children]) { sel.remove(o); drop(o); } }
   // A dimension is anchored to the bodies it was read from: its coordinates are kept in each body's own
   // frame (d.on names the body per end) and put back into the world as the body stands now, so it rides the
   // explode, a joint or the triad. A missing body, or an old file without d.on, reads the coordinates as world.
@@ -540,7 +564,7 @@ export function createMeasure({ THREE, scene, renderer, getCamera, model, layer,
       }
     }
     const footer = document.querySelector('#measures');
-    if (footer && dims.length) footer.textContent = dims.map(text).join(' · ');
+    if (footer) footer.textContent = dims.length ? dims.map(text).join(' · ') : footer.dataset.box ?? footer.textContent;   // the last one removed: back to the size (view.js keeps it in data-box)
   }
   function projectLabels() {
     const r = canvas.getBoundingClientRect();
@@ -561,6 +585,8 @@ export function createMeasure({ THREE, scene, renderer, getCamera, model, layer,
     pointSnapAt,
     cancel() { const had = !!pending; pending = null; clearSel(); return had; },
     get dims() { return dims; },
+    /** The dimensions with their coordinates in the world, as the bodies stand now (kept in each body's own frame): for the drawing. */
+    get worldDims() { return dims.map((d) => ({ ...d, ...Object.fromEntries(Object.entries(W(d)).map(([k, v]) => [k, v.toArray()])) })); },
     get features() { if (dirty) build(); return features; },   // for headless drives
     get pendingKind() { return pending ? (pending.face ? 'face' : 'point') : null; },
     debugPick(clientX, clientY) { const h = pick({ clientX, clientY }); if (!h) return null; const fd = h.face && faceData(h.face); return { snap: h.snap?.kind, f: h.f?.kind, p: h.p.toArray(), face: h.face && { mesh: h.face.mesh.userData.name, first: h.face.first, count: h.face.count, planar: !!fd.n, n: fd.n?.toArray(), p0: fd.p0.toArray(), centroid: fd.centroid.toArray() } }; },

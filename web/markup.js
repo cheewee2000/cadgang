@@ -50,8 +50,7 @@ export function createMarkup({ THREE, renderer, scene, getCamera, orbit, getTarg
     const r = canvas.getBoundingClientRect();
     return new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   };
-  const toScreen = (p) => {
-    const r = canvas.getBoundingClientRect();
+  const toScreen = (p, r = canvas.getBoundingClientRect()) => {
     const v = new THREE.Vector3(...p).project(getCamera());
     return { x: (v.x + 1) / 2 * r.width, y: (1 - v.y) / 2 * r.height, behind: v.z > 1 };
   };
@@ -67,6 +66,9 @@ export function createMarkup({ THREE, renderer, scene, getCamera, orbit, getTarg
   const bodyOf = (item) => (item.body && byKey(item.body)) || null;
   const poseOf = (item) => { const b = bodyOf(item); if (!b) return IDENT; b.updateMatrix(); return b.matrix; };
   const toWorld = (item, p) => new THREE.Vector3(...p).applyMatrix4(poseOf(item)).toArray();
+  /** A mark's points on screen, for hit tests: its body is found, and the canvas measured, once for the mark rather
+   *  than once per point (1000 bodies and 40 strokes took 42 ms of every pointer move with no tool chosen). */
+  const screenOf = (item) => { const M = poseOf(item), r = canvas.getBoundingClientRect(); return item.points.map((q) => toScreen(new THREE.Vector3(...q).applyMatrix4(M).toArray(), r)); };
   const toRest = (item, p) => new THREE.Vector3(...p).applyMatrix4(poseOf(item).clone().invert()).toArray();
   const follow = (holder, item) => { const b = bodyOf(item); if (b) { holder.position.copy(b.position); holder.quaternion.copy(b.quaternion); } else { holder.position.set(0, 0, 0); holder.quaternion.identity(); } };
   // A visible reference plane is a surface too (planeAt: the nearest along the ray): a mark on it is in
@@ -533,7 +535,7 @@ export function createMarkup({ THREE, renderer, scene, getCamera, orbit, getTarg
     const m = pxAt(e);
     for (const it of [...items].reverse()) {
       if (!editable(it) || it.points.length < 2) continue;
-      const s = it.points.map((q) => toScreen(toWorld(it, q)));
+      const s = screenOf(it);
       for (let i = 0; i + 1 < s.length; i++) if (!s[i].behind && !s[i + 1].behind && segDist(m, s[i], s[i + 1]) < 6 + (it.width || 1) / 2) return it;
     }
     return null;
@@ -847,6 +849,15 @@ export function createMarkup({ THREE, renderer, scene, getCamera, orbit, getTarg
   }, { capture: true });
 
   canvas.addEventListener('pointerleave', (e) => { if (!current) snap?.clearSnap(); tipAt(null, e); });
+  // A touch the system takes back (palm rejection, a system gesture on the iPad) never gets its pointerup: the stroke
+  // stayed open and swallowed every press after it, so nothing drew and nothing turned until a tool was toggled.
+  canvas.addEventListener('pointercancel', (e) => {
+    if (mine(e)) current = null;
+    if (handle?.id === e.pointerId) handle = null;
+    if (selDrag?.id === e.pointerId) selDrag = null;
+    if (imgDrag?.id === e.pointerId) imgDrag = null;
+    rebuild();
+  }, { capture: true });
 
   canvas.addEventListener('pointerup', (e) => {
     if (imgDrag && e.pointerId === imgDrag.id) { e.stopImmediatePropagation(); imgDrag = null; changed(); rebuild(); return; }   // projected again, where it now is
@@ -934,21 +945,23 @@ export function createMarkup({ THREE, renderer, scene, getCamera, orbit, getTarg
     const r = canvas.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
     let best = null, bestD = 12;
-    for (const item of items) {
-      for (const p of item.points) {
-        const s = toScreen(toWorld(item, p));
-        const d = Math.hypot(s.x - x, s.y - y);
-        if (d < bestD) { bestD = d; best = item; }
-      }
-    }
+    for (const item of items) { const d = reach(item, { x, y }); if (d < bestD) { bestD = d; best = item; } }
     if (best) { items = items.filter((i) => i !== best); changed(); }
     return !!best;
   }
   /** Is there a mark within reach of the pointer (what ERASE would take)? */
   const markNear = (e) => {
     const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-    return items.some((item) => item.points.some((p) => { const s = toScreen(toWorld(item, p)); return Math.hypot(s.x - x, s.y - y) < 12; }));
+    return items.some((item) => reach(item, { x, y }) < 12);
   };
+  /** How far the pointer is from a mark: from its stroke, not only its stored points. A straight Bezier or an arrow
+   *  is two points far apart, and a click on its middle erased nothing. */
+  function reach(item, m) {
+    const s = screenOf(item);
+    let d = Math.min(Infinity, ...s.map((p) => Math.hypot(p.x - m.x, p.y - m.y)));
+    if (item.kind === 'path' || item.kind === 'pen' || item.kind === 'arrow') for (let i = 0; i + 1 < s.length; i++) if (!s[i].behind && !s[i + 1].behind) d = Math.min(d, segDist(m, s[i], s[i + 1]));
+    return d;
+  }
 
   function changed() { onChange?.(items); }
 
