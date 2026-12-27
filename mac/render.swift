@@ -77,7 +77,9 @@ final class PathTracer: NSObject, MTKViewDelegate {
 
     private var shown: Bool { view.window?.occlusionState.contains(.visible) ?? false }
 
-    func stop() { view.isHidden = true; view.isPaused = true; fresh = true; accel = nil; vtx = nil; idx = nil; tri = nil; mats = nil; uvs = nil; lamps = nil; texs = [] }
+    /// Render off: the scene goes, and so do the pictures (about 220 MB at a full-size window: they stayed until the window closed). encode and upscaler make them again.
+    func stop() { view.isHidden = true; view.isPaused = true; fresh = true; accel = nil; vtx = nil; idx = nil; tri = nil; mats = nil; uvs = nil; lamps = nil; texs = []
+        accum = nil; guides = []; upscaled = nil; held = nil; scaler = nil }
 
     /// verts: [x y z nx ny nz] per vertex, world space. idx: 3 per triangle. tri: material per triangle.
     /// mats: [r g b metalness roughness transmission ior texture glow grain axes + 12] (linear colour; texture: an index into

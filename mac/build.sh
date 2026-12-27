@@ -22,7 +22,9 @@ MIN=$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' mac/Info.plist)
 swiftc -O -target "$(uname -m)-apple-macos$MIN" -o "$APP/Contents/MacOS/cadgang" mac/main.swift mac/render.swift -framework Cocoa -framework WebKit -framework Metal -framework MetalKit -framework MetalFX \
   -F "$SPARKLE" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks
 sed "s/__VERSION__/$VERSION/g" mac/Info.plist > "$APP/Contents/Info.plist"
-cp "$(command -v node)" "$RES/node"
+# This Mac's half of node only: the app and the importer are built for it alone, and the other half was a third of every
+# update download (38 MB of the zip, 114 MB installed) that could never run.
+lipo "$(command -v node)" -thin "$(uname -m)" -output "$RES/node" 2>/dev/null || cp "$(command -v node)" "$RES/node"
 # Icons: the Icon Composer bundle fills the macOS 26 squircle natively (Assets.car + its icns);
 # the iconset-built icns is the fallback for older macOS. Both come from mac/icon/make.mjs.
 if [ -d mac/AppIcon.icon ]; then

@@ -111,6 +111,12 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main) { [weak self] n in
             self?.windows.removeAll { $0 === (n.object as? NSWindow) }
             self?.saveWindows()
+            // AppKit keeps a closed window, and with it the page, its model and the renderer's textures: every window
+            // opened and closed in a day stayed in memory until the app quit. So the window is emptied as it closes.
+            if let win = n.object as? NSWindow, let w = webIn(win) {
+                w.tracer?.stop(); w.tracer?.view.removeFromSuperview(); w.tracer = nil
+                w.stopLoading(); w.removeFromSuperview(); win.contentView = nil
+            }
         }
         win.makeKeyAndOrderFront(nil)
         return w

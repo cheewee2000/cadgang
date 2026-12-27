@@ -53,7 +53,8 @@ def identity():
         try: d["author"] = subprocess.run(["git", "config", "--global", "user.name"], capture_output=True, text=True).stdout.strip()
         except Exception: pass
     return {"company": str(d.get("company") or ""), "author": str(d.get("author") or "")}
-CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache")
+# Not next to this file: in the Mac app that is inside the signed bundle, and a file written there breaks the app's seal.
+CACHE = os.path.join(os.path.expanduser("~/Library/Caches/cadgang" if sys.platform == "darwin" else "~/.cache/cadgang"), "stepdraw")
 
 # ---------------------------------------------------------------- STEP loading
 def load_step(path):
@@ -280,9 +281,12 @@ def bore_depth(host, cyl):
     def axdist(c):
         d = (c[0] - cyl["loc"][0], c[1] - cyl["loc"][1], c[2] - cyl["loc"][2]); t = dot(d, a)
         return math.sqrt(max(dot(d, d) - t * t, 0))
-    floors = [p for p in pl if abs(abs(dot(p["n"], a)) - 1) < 1e-3 and axdist(p["c"]) < cyl["r"]]
+    # A floor faces the bore: in a turned cup the outside of the base is as near the wall's middle as the floor is,
+    # and taking it measured the base's thickness (5 for a 20 deep bore).
+    floors = [p for p in pl if abs(abs(dot(p["n"], a)) - 1) < 1e-3 and axdist(p["c"]) < cyl["r"]
+              and dot(p["n"], [cyl["c"][i] - p["c"][i] for i in range(3)]) > 0]
     floor = min(floors, key=lambda p: math.dist(p["c"], cyl["c"]))
-    n = floor["n"]; depth = 0
+    n = floor["n"]; depth = 0; hb = bbox(host); far = math.dist(hb[:3], hb[3:])   # as far as the part goes: the probe stopped at 60, so an 80 deep bore was dimensioned 60.05
     u = norm(cross(a, (1, 0, 0) if abs(a[0]) < 0.9 else (0, 1, 0))); v = cross(a, u)
     for k in range(8):
         ang = k * math.pi / 4; rr = cyl["r"] + 0.6
@@ -292,7 +296,7 @@ def bore_depth(host, cyl):
             return BRepClass3d_SolidClassifier(host, q, 1e-4).State() == TopAbs_IN
         if not inside(0.05): continue
         lo, hi, t = 0.05, 0.05, 0.05
-        while t < 60 and inside(t): lo = t; t += 0.5
+        while t < far and inside(t): lo = t; t += 0.5
         hi = t
         for _ in range(12):  # bisect to ~0.0001
             m = (lo + hi) / 2
