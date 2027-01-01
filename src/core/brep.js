@@ -30,18 +30,18 @@ import { performance } from 'node:perf_hooks';
 import { GraphError } from './errors.js';
 import { buildMeshDistance } from './mesh.js';
 
-// The `with_exceptions` build is ~the same size as `single` (10.8 MB) but lets
-// us recover OCCT's own failure text ("There are no suitable edges for chamfer
-// or fillet") instead of a bare heap pointer. For a CAD tool that difference is
-// the whole user experience of a failed operation, so it is worth the build.
-const OCCT_BUILD = 'replicad_with_exceptions';
+// One build since replicad-opencascadejs 1.0 (OCCT 8): it throws native WebAssembly exceptions, and
+// getExceptionMessage() reads the failure's type and OCCT's own words back from one ("gp_Dir() - input vector
+// has zero norm"). For a CAD tool that text is the whole user experience of a failed operation.
+const OCCT_BUILD = 'replicad_single';
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
+/** The kernel package's version: what a cached part, mesh or measure was made by (cells.js keys on it). */
+export const KERNEL_VERSION = require('replicad-opencascadejs/package.json').version;
 
 let rc = null; // the replicad module namespace
 let OC = null; // the raw OpenCascade WASM module
-let failureProto = null; // $$ template used to decode thrown OCCT pointers
 let initPromise = null;
 
 // ------------------------------------------------------------------ startup
@@ -49,27 +49,17 @@ let initPromise = null;
 /**
  * Load the OCCT WASM module.
  *
- * The glue emscripten emits ends in `export default Module` (ESM) but its Node
- * branch also uses `require()` and `__dirname` (CJS). Node refuses to pick a
- * format for that and throws ERR_AMBIGUOUS_MODULE_SYNTAX, so the file is copied
- * to a `.mjs` under node_modules/.cache, which settles it as ESM.
- *
- * That leaves the two CJS globals it expects, which are supplied on globalThis.
- * They have to stay in place across BOTH the import and the factory call:
- * emscripten's MODULARIZE build wraps everything in the factory, so
- * `__dirname` and `require("fs")` are read when the factory runs and the WASM
- * is fetched, not when the module is evaluated. Removing them any earlier
- * fails at exactly this point. Once the factory has resolved, the module has
- * cached its own `fs` handle and no longer needs them.
+ * The glue is an ES module that finds its own `fs` and its .wasm, so it would import as it is. It is loaded from
+ * a patched copy all the same (see patchGlue below), and the copy is told where the .wasm is.
  */
 async function loadOcct() {
-  const srcPath = require.resolve(`replicad-opencascadejs/src/${OCCT_BUILD}.js`);
-  const srcDir = path.dirname(srcPath);
+  const srcDir = path.join(path.dirname(require.resolve('replicad-opencascadejs/package.json')), 'dist');   // the package exports only its entry points
+  const srcPath = path.join(srcDir, `${OCCT_BUILD}.js`);
   // Not beside the code: in the Mac app that is inside the signed bundle, where a file added on first launch broke
   // the seal (codesign --verify --strict) and a bundle that cannot be written (another account's, a read-only
   // volume) had no kernel at all. Named by what it was made from, since apps of different versions share the folder.
   const cacheDir = process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Caches', 'cadgang') : path.resolve(__dirname, '../../node_modules/.cache/cadgang');
-  const mjsPath = path.join(cacheDir, `${OCCT_BUILD}-${require('replicad-opencascadejs/package.json').version}-${fs.statSync(srcPath).size}-${GLUE_PATCH_MARK}.mjs`);
+  const mjsPath = path.join(cacheDir, `${OCCT_BUILD}-${KERNEL_VERSION}-${fs.statSync(srcPath).size}-${GLUE_PATCH_MARK}.mjs`);
   if (!fs.existsSync(mjsPath)) {
     fs.mkdirSync(cacheDir, { recursive: true });
     const tmp = `${mjsPath}.${process.pid}`;
@@ -77,108 +67,58 @@ async function loadOcct() {
     fs.renameSync(tmp, mjsPath);   // whole or absent: several kernels start at once
   }
 
-  const hadRequire = 'require' in globalThis;
-  const hadDirname = '__dirname' in globalThis;
-  globalThis.require = createRequire(srcPath);
-  globalThis.__dirname = srcDir + '/';
-  try {
-    const factory = (await import(url.pathToFileURL(mjsPath).href)).default;
-    return await factory({
-      locateFile: () => path.join(srcDir, `${OCCT_BUILD}.wasm`),
-      // OCCT's STEP writer prints a transfer-statistics banner to stdout on
-      // every export. Route its chatter to the debug channel so it does not
-      // interleave with the server log (or, worse, with MCP's stdio protocol).
-      print: (msg) => process.env.CADGANG_OCCT_LOG && console.error(`[occt] ${msg}`),
-      printErr: (msg) => process.env.CADGANG_OCCT_LOG && console.error(`[occt] ${msg}`),
-    });
-  } finally {
-    if (!hadRequire) delete globalThis.require;
-    if (!hadDirname) delete globalThis.__dirname;
-  }
+  const factory = (await import(url.pathToFileURL(mjsPath).href)).default;
+  return await factory({
+    locateFile: () => path.join(srcDir, `${OCCT_BUILD}.wasm`),
+    // OCCT's STEP writer prints a transfer-statistics banner to stdout on
+    // every export. Route its chatter to the debug channel so it does not
+    // interleave with the server log (or, worse, with MCP's stdio protocol).
+    print: (msg) => process.env.CADGANG_OCCT_LOG && console.error(`[occt] ${msg}`),
+    printErr: (msg) => process.env.CADGANG_OCCT_LOG && console.error(`[occt] ${msg}`),
+  });
 }
 
-// ------------------------------------------------- the by-value destructor leak
+// ------------------------------------------------- what the glue does not do for its caller
 //
-// opencascade.js registers every non-transient base class — TopoDS_Shape, gp_Pnt, Bnd_Box, TopLoc_Location
-// and some 240 more — with a destructor that does nothing: one shared no-op function. Those classes are
-// exactly what OCCT hands back by value (bop.Shape(), box.CornerMin(), curve.Value(u)), each as a fresh
-// malloc'd copy, so every such object leaks its bytes — and a TopoDS_Shape also keeps its reference to the
-// geometry, which is the whole part. Measured: a sheet-metal part grew the heap 96 MB per rebuild after
-// a full collection; 100k boxes from BRepPrimAPI_MakeBox lost 1 GB. The constructor classes (gp_Pnt_3,
-// Handle_*, transients) have real destructors and are left alone.
+// Since opencascade.js 3.1 a delete() really frees (the by-value classes used to share a destructor that did
+// nothing, and this file patched one in). Two things are still left to the caller, and both go into the glue
+// when it is copied to the cache. Its names are minified, so each edit finds its place by shape and must find
+// it exactly once.
 //
-// Two hooks go into the glue when it is copied to the cache: runDestructor asks __cadgangDestroy first,
-// and attachFinalizer also registers handles of these classes, so an orphaned copy nobody delete()s is
-// freed when V8 collects its wrapper. The hooks are installed by patchBaseClassDestructors() below.
-const GLUE_PATCH_MARK = 'cadgang-glue-patch-2';   // bump when patchGlue changes
+// 1. Dropped objects. Embind only finalizes smart pointers (OCCT's Handles). Everything OCCT hands back by value
+//    (bop.Shape(), box.CornerMin(), curve.Value(u)) and everything JS constructs (`new OC.gp_Pnt()`) is freed by
+//    delete() alone, and a TopoDS_Shape dropped without one keeps its geometry, which is the whole part. Measured
+//    on this build: 200k `mk.Shape()` results dropped held 1.7 GB; 20M dropped gp_Pnt, 520 MB. The edit registers
+//    every handle, so an orphan is destroyed when V8 collects its wrapper. (A handle that does not own its
+//    pointer carries a flag, and the glue's destructor skips those: it is read then, not at registration, because
+//    a constructor only marks what it made as owned after the handle exists.)
+// 2. The stack after a throw. Emscripten does not put the shadow stack pointer back when a C++ exception unwinds
+//    into JS, so every failed operation that is caught keeps its outer frames: measured, a loop of one throwing
+//    call died with "memory access out of bounds" after 263,000 throws. The glue's own stack functions are not
+//    exported; the edit exposes them, and restoreStack() below puts the pointer back.
+const GLUE_PATCH_MARK = 'cadgang-glue-patch-4';   // bump when patchGlue changes
 function patchGlue(text) {
   const edits = [
-    ['function runDestructor($$){if($$.smartPtr){$$.smartPtrType.rawDestructor($$.smartPtr)}else{$$.ptrType.registeredClass.rawDestructor($$.ptr)}}',
-      'function runDestructor($$){if($$.smartPtr){$$.smartPtrType.rawDestructor($$.smartPtr)}else if(!(Module.__cadgangDestroy&&Module.__cadgangDestroy($$))){$$.ptrType.registeredClass.rawDestructor($$.ptr)}}'],
-    ['if(hasSmartPtr){var info={$$:$$};finalizationRegistry.register(handle,info,handle)}',
-      'if(hasSmartPtr||(Module.__cadgangFinalize&&Module.__cadgangFinalize($$))){var info={$$:$$};finalizationRegistry.register(handle,info,handle)}'],
-    // C++ exceptions: this build throws them to JS and has no catch support, so nothing ever frees one. Every OCCT
-    // throw replicad swallows (a projection with no point, a fillet that will not fit) left ~120 B behind. Record
-    // each thrown pointer; freeThrownExceptions() runs its destructor and frees it once the JS handling is over.
-    ['function ___cxa_throw(ptr,type,destructor){var info=new ExceptionInfo(ptr);info.init(type,destructor);exceptionLast=ptr;uncaughtExceptionCount++;throw ptr}',
-      'function ___cxa_throw(ptr,type,destructor){var info=new ExceptionInfo(ptr);info.init(type,destructor);exceptionLast=ptr;uncaughtExceptionCount++;if(Module.__cadgangThrown)Module.__cadgangThrown.push(ptr);throw ptr}'
-      + 'Module.__cadgangFreeException=function(ptr){var info=new ExceptionInfo(ptr);var d=info.get_destructor();if(d)getWasmTableEntry(d)(ptr);_free(info.ptr)};'],
+    // (handle) => { var $$ = handle.$$; $$.smartPtr && registry.register(handle, { $$ }, handle); return handle }
+    [/(\w+)=>\{var (\w+)=\1\.(\w+);\2\.\w+&&(\w+\.register\(\1,\{\3:\2\},\1\);return \1\})/,
+      (m, h, s, key, rest) => `${h}=>{var ${s}=${h}.${key};${rest}`],
+    // getExceptionMessage = (ex) => { var ptr = …(ex); ex = stackSave(); … stackRestore(ex); return [type, message] }
+    [/Module\.getExceptionMessage=(\w+)=>\{var \w+=\w+\(\1\);\1=(\w+)\(\);.{0,300}?[;}](\w+)\(\1\);return\[\w+,\w+\]\};/,
+      (m, a, save, restore) => `${m}Module.__cadgangStack={save:()=>${save}(),restore:a=>${restore}(a)};`],
   ];
   for (const [from, to] of edits) {
-    if (text.split(from).length !== 2) throw new Error(`cadgang: the OCCT glue changed; the by-value destructor patch no longer fits (${from.slice(0, 40)}…)`);
-    text = text.replace(from, () => to);   // a function: a string replacement would read the $$ in the glue as $
+    if ((text.match(new RegExp(from.source, 'g')) ?? []).length !== 1) throw new Error(`cadgang: the OCCT glue changed; the patch no longer fits (${String(from).slice(0, 40)}…)`);
+    text = text.replace(from, to);
   }
   return `// ${GLUE_PATCH_MARK}\n${text}`;
 }
-function patchBaseClassDestructors(OC) {
-  const probe = new OC.gp_Ax2d_1();
-  const sample = probe.Location();   // a by-value gp_Pnt2d: its class carries the shared no-op destructor
-  const NOOP = sample.$$.ptrType.registeredClass.rawDestructor;
-  const isNoop = ($$) => !$$.smartPtr && $$.ptrType.registeredClass.rawDestructor === NOOP;
-  // Handles come back by value too (GCE2d_MakeSegment.Value(), BRep_Tool.Surface()), as copies with a real
-  // destructor that nobody calls — each holds a reference, so the curve or surface behind it leaks (~100 B per
-  // line segment drawn). Finalizing the copy runs that destructor when V8 drops the wrapper.
-  const isHandle = ($$) => !$$.smartPtr && $$.ptrType.registeredClass.name.startsWith('Handle_');
-  // And what JS itself constructs — `new OC.Geom2dAPI_InterCurveCurve_1()` and every other suffixed
-  // constructor class — is JS-owned, so a wrapper dropped without delete() can be destroyed on collection
-  // (replicad forgets its intersector on every early return). Not transients: a `new Geom2d_TrimmedCurve_1`
-  // belongs to the Handle it is wrapped in, which frees it.
-  const owned = new WeakMap();   // registeredClass → is a non-transient constructor class
-  const isOwned = ($$) => {
-    const rc = $$.ptrType.registeredClass;
-    let v = owned.get(rc);
-    if (v === undefined) owned.set(rc, v = /_\d+$/.test(rc.name) && !OC.Standard_Transient.prototype.isPrototypeOf(rc.instancePrototype));
-    return !$$.smartPtr && v;
-  };
-  OC.__cadgangFinalize = ($$) => isNoop($$) || isHandle($$) || isOwned($$);
-  // A builder (fillet, chamfer, shell, offset) and the validity analyzer carry the no-op destructor too and have no
-  // Nullify or Clear, so freeing their own bytes left everything they hold: every boolean runs the analyzer (isSound)
-  // and kept ~170 KB, and 800 fillets took the heap from 16 MB to 172. BRepBuilderAPI_Command's destructor is virtual,
-  // so the real `delete` of any Command class (a suffixed constructor class has it) destroys a builder whole.
-  const fuse = new OC.BRepAlgoAPI_Fuse_1(), deleteCommand = fuse.$$.ptrType.registeredClass.rawDestructor; fuse.delete();
-  const builders = new WeakMap();   // registeredClass → is a fillet/offset builder
-  const isBuilder = (rc) => { let v = builders.get(rc); if (v === undefined) builders.set(rc, v = /^BRep(FilletAPI|OffsetAPI)_/.test(rc.name) && OC.BRepBuilderAPI_Command.prototype.isPrototypeOf(rc.instancePrototype)); return v; };
-  const nothing = (() => { const b = new OC.TopoDS_Builder(), c = new OC.TopoDS_Compound(); b.MakeCompound(c); b.delete(); return c; })();   // what the analyzer is pointed at to let go of the shape it checked
-  OC.__cadgangDestroy = ($$) => {
-    if (!isNoop($$)) return false;
-    const rc = $$.ptrType.registeredClass;
-    if (isBuilder(rc)) { deleteCommand($$.ptr); return true; }
-    // Let go of what the object holds first — a TopoDS_Shape its geometry, a TopLoc_Location its datum.
-    const h = Object.create(rc.instancePrototype, { $$: { value: $$ } });
-    try { if (rc.name === 'BRepCheck_Analyzer') h.Init(nothing, false, false); else if (typeof h.Nullify === 'function') h.Nullify(); else if (typeof h.Clear === 'function') h.Clear(); } catch { /* nothing held */ }
-    OC._free($$.ptr);
-    return true;
-  };
-  sample.delete(); probe.delete();
-  OC.__cadgangThrown = [];
-}
-
-/** Free the C++ exceptions thrown since the last pass; called from collectNow(), between units of work. */
-function freeThrownExceptions() {
-  const thrown = OC?.__cadgangThrown;
-  if (!thrown?.length) return;
-  for (const ptr of thrown) { try { OC.__cadgangFreeException(ptr); } catch { /* already gone */ } }
-  thrown.length = 0;
+/**
+ * Put the shadow stack pointer back where it stands when no OCCT call is running. Only called from JS that OCCT
+ * did not call (it calls back only to print), so there is never a live frame above that mark.
+ */
+let stackBase = 0;
+function restoreStack() {
+  if (OC) OC.__cadgangStack.restore(stackBase);
 }
 
 /**
@@ -196,7 +136,7 @@ export function initBrep() {
     };
 
     OC = await loadOcct();
-    patchBaseClassDestructors(OC);
+    stackBase = OC.__cadgangStack.save();
     rc = await import('replicad');
     rc.setOC(OC);
 
@@ -205,10 +145,6 @@ export function initBrep() {
         if (!before[event].includes(fn)) process.removeListener(event, fn);
       }
     }
-
-    // Keep one live Standard_Failure so we can borrow its embind `$$` descriptor
-    // when decoding a thrown pointer back into a message (see toGraphError).
-    failureProto = new OC.Standard_Failure_1().$$;
     return rc;
   })();
   // A big heap gets its garbage collected BEFORE the next job rather than after
@@ -237,7 +173,7 @@ async function settle(rc) {
  * means allocations are being reused. It is the honest signal for whether shape
  * memory is being reclaimed — process RSS is too noisy to read.
  */
-export const brepHeapBytes = () => (OC?.HEAPU8 ? OC.HEAPU8.length : null);
+export const brepHeapBytes = () => (OC?.wasmMemory ? OC.wasmMemory.buffer.byteLength : null);
 
 function kernel() {
   if (!rc) throw new GraphError('B-rep kernel is still loading — retry in a moment');
@@ -250,19 +186,20 @@ export const brepKernel = kernel;
 // ------------------------------------------------------------- error mapping
 
 /**
- * OCCT compiled to WASM throws a raw heap pointer, not an Error. Rehydrate it
- * as a Standard_Failure to recover the real message; fall back to the pointer's
- * uselessness being at least labelled.
+ * OCCT compiled to WASM throws a WebAssembly.Exception, not an Error. Read OCCT's own words out of it (its
+ * message, or the failure's type when it carries none), then free it and put the stack back: a C++ exception
+ * caught in JS is nobody else's to release.
  */
 function occtMessage(thrown) {
-  if (typeof thrown !== 'number') return String(thrown?.message ?? thrown);
-  if (!failureProto) return `OpenCascade error (code ${thrown})`;
+  if (!(thrown instanceof WebAssembly.Exception)) return String(thrown?.message ?? thrown);
   try {
-    const wrapped = Object.create(OC.Standard_Failure.prototype);
-    wrapped.$$ = { ...failureProto, ptr: thrown, count: { value: 1 } };
-    return wrapped.GetMessageString() || `OpenCascade error (code ${thrown})`;
+    const [type, text] = OC.getExceptionMessage(thrown);
+    return text || type || 'OpenCascade error';
   } catch {
-    return `OpenCascade error (code ${thrown})`;
+    return 'OpenCascade error';
+  } finally {
+    try { OC.decrementExceptionRefcount(thrown); } catch { /* not a C++ exception */ }
+    restoreStack();
   }
 }
 
@@ -286,7 +223,9 @@ const OCCT_MEANINGS = [
 function toGraphError(op, thrown) {
   if (thrown instanceof GraphError) return thrown;
   const raw = occtMessage(thrown);
-  const meaning = OCCT_MEANINGS.find(([re]) => re.test(raw))?.[1];
+  // OCCT 8's fillet and chamfer builders keep their own reason ("StartSol echec") to themselves and only say "not done"
+  const unfit = /^(fillet|chamfer)/.test(op) && /command not done/i.test(raw);
+  const meaning = unfit ? OCCT_MEANINGS[0][1] : OCCT_MEANINGS.find(([re]) => re.test(raw))?.[1];
   return new GraphError(meaning ? `${op} failed: ${meaning} (kernel: ${raw})` : `${op} failed: ${raw}`);
 }
 
@@ -338,6 +277,7 @@ function attempt(op, fn) {
     return value;
   } catch (e) {
     recordOperation(op, performance.now() - started, true);
+    restoreStack();
     throw toGraphError(op, e);
   }
 }
@@ -398,7 +338,7 @@ function collectNow() {
   clearTimeout(collectTimer);
   collectTimer = null;
   scopesSinceCollect = 0;
-  freeThrownExceptions();
+  restoreStack();   // for the throws replicad swallowed on the way
   if (!forceGC) return;
   // Three passes with a turn of the loop between them. One pass is not enough:
   // the first collection is what RUNS the finalizers, and the delete() calls
@@ -487,15 +427,15 @@ function borrow(shape, slot) {
 export const borrowBrepShape = borrow;
 export const brepAttempt = attempt;
 
-const BOP = { union: 'BRepAlgoAPI_Fuse_1', subtract: 'BRepAlgoAPI_Cut_1', intersect: 'BRepAlgoAPI_Common_1' };
+const BOP = { union: 'BRepAlgoAPI_Fuse', subtract: 'BRepAlgoAPI_Cut', intersect: 'BRepAlgoAPI_Common' };
 
 /** One raw OCCT list boolean. Operands are borrowed wrappers and stay usable. */
 function rawBoolean(op, base, tools) {
-  const args = new OC.TopTools_ListOfShape_1(), list = new OC.TopTools_ListOfShape_1();
-  const bop = new OC[BOP[op]](), range = new OC.Message_ProgressRange_1();
+  const args = new OC.NCollection_List_TopoDS_Shape(), list = new OC.NCollection_List_TopoDS_Shape();
+  const bop = new OC[BOP[op]](), range = new OC.Message_ProgressRange();
   try {
-    args.Append_1(base.wrapped);
-    for (const tool of tools) list.Append_1(tool.wrapped);
+    args.Append(base.wrapped);
+    for (const tool of tools) list.Append(tool.wrapped);
     // Do not build topology history we currently throw away. Operands are
     // already private clones, so OCCT's default destructive mode is contained.
     bop.SetToFillHistory(false);
@@ -570,9 +510,9 @@ export function brepBoolean(op, base, tools) {
   // Keep the rescued geometry in its well-conditioned local coordinates and
   // restore world placement as a TopLoc_Location. Baking a huge translation
   // back into every curve/surface can make a valid rescue invalid again.
-  const vec = new OC.gp_Vec_4(...frame.center), trsf = new OC.gp_Trsf_1();
-  trsf.SetTranslation_1(vec);
-  const loc = new OC.TopLoc_Location_2(trsf);
+  const vec = new OC.gp_Vec(...frame.center), trsf = new OC.gp_Trsf();
+  trsf.SetTranslation(vec);
+  const loc = new OC.TopLoc_Location(trsf);
   try {
     const moved = localResult.wrapped.Moved(loc, false);
     return track(kernel().cast(moved));
@@ -584,14 +524,14 @@ export function brepBoolean(op, base, tools) {
 
 /** Does the shape hold a solid at all? A boolean that removed everything, or gave up without an error, hands back an empty compound. */
 export function brepHasSolid(shape) {
-  const ex = new OC.TopExp_Explorer_2(shape.wrapped, OC.TopAbs_ShapeEnum.TopAbs_SOLID, OC.TopAbs_ShapeEnum.TopAbs_SHAPE);
+  const ex = new OC.TopExp_Explorer(shape.wrapped, OC.TopAbs_ShapeEnum.TopAbs_SOLID, OC.TopAbs_ShapeEnum.TopAbs_SHAPE);
   try { return ex.More(); } finally { ex.delete(); }
 }
 
 /** A shape passes the kernel's full check, geometry included: what a rescue's result must do before it is believed. */
 export function brepIsValid(shape) {
   const check = new OC.BRepCheck_Analyzer(shape.wrapped, true, false);
-  try { return check.IsValid_2(); } finally { check.delete(); }
+  try { return check.IsValid(); } finally { check.delete(); }
 }
 
 /** For each of `edges`, the set of faces of `shape` it borders (by face index). */
@@ -607,7 +547,7 @@ export function brepEdgeFaces(shape, edges) {
 /** Topology of a result is intact (cheap: no geometry controls). */
 function isSound(wrapped) {
   const check = new OC.BRepCheck_Analyzer(wrapped, false, false);
-  try { return check.IsValid_2(); } finally { check.delete(); }
+  try { return check.IsValid(); } finally { check.delete(); }
 }
 
 /**
@@ -620,7 +560,7 @@ function isSound(wrapped) {
  * merges what is exactly coplanar and leaves the operands alone.
  */
 function unified(wrapped) {
-  const u = new OC.ShapeUpgrade_UnifySameDomain_2(wrapped, true, true, false);
+  const u = new OC.ShapeUpgrade_UnifySameDomain(wrapped, true, true, false);
   try { u.Build(); const s = u.Shape(); return isSound(s) ? s : wrapped; } catch { return wrapped; } finally { u.delete(); }
 }
 
@@ -629,11 +569,11 @@ function unified(wrapped) {
  *  brepSurfacesMeet (below) spares most pairs this: a Section of whole shapes was tried first and dropped, half the
  *  cost on gears but up to 10× the Common on spline faces that are clear of each other. */
 export function brepCommonVolume(a, b) {
-  const args = new OC.TopTools_ListOfShape_1(), list = new OC.TopTools_ListOfShape_1();
-  const bop = new OC.BRepAlgoAPI_Common_1(), progress = new OC.Message_ProgressRange_1();
+  const args = new OC.NCollection_List_TopoDS_Shape(), list = new OC.NCollection_List_TopoDS_Shape();
+  const bop = new OC.BRepAlgoAPI_Common(), progress = new OC.Message_ProgressRange();
   let common = null;
   try {
-    args.Append_1(a.wrapped); list.Append_1(b.wrapped);
+    args.Append(a.wrapped); list.Append(b.wrapped);
     bop.SetArguments(args); bop.SetTools(list); bop.SetUseOBB(true);
     bop.Build(progress);
     common = kernel().cast(bop.Shape());
@@ -647,7 +587,7 @@ export function brepCommonVolume(a, b) {
 // Each face's box, in the order the explorer walks them; kept by key, since a gear's 250 faces are asked for per neighbour.
 const faceBoxCache = new Map();
 const eachFace = (wrapped, fn) => {
-  const ex = new OC.TopExp_Explorer_2(wrapped, OC.TopAbs_ShapeEnum.TopAbs_FACE, OC.TopAbs_ShapeEnum.TopAbs_SHAPE);
+  const ex = new OC.TopExp_Explorer(wrapped, OC.TopAbs_ShapeEnum.TopAbs_FACE, OC.TopAbs_ShapeEnum.TopAbs_SHAPE);
   try { for (let i = 0; ex.More(); ex.Next(), i++) { const f = ex.Current(); try { fn(f, i); } finally { f.delete(); } } } finally { ex.delete(); }
 };
 const faceBoxes = (shape) => {
@@ -656,9 +596,9 @@ const faceBoxes = (shape) => {
   const out = [], ga = OC.GeomAbs_SurfaceType, easy = new Set([ga.GeomAbs_Plane, ga.GeomAbs_Cylinder, ga.GeomAbs_Cone, ga.GeomAbs_Sphere, ga.GeomAbs_Torus, ga.GeomAbs_SurfaceOfExtrusion]);
   out.hard = [];   // per face: a surface whose intersections are slow to find (splines, offsets, revolutions)
   eachFace(shape.wrapped, (f) => {
-    const face = OC.TopoDS.Face_1(f), ad = new OC.BRepAdaptor_Surface_2(face, false);
+    const face = OC.TopoDS.Face(f), ad = new OC.BRepAdaptor_Surface(face, false);
     out.hard.push(!easy.has(ad.GetType())); ad.delete(); face.delete();
-    const box = new OC.Bnd_Box_1(); OC.BRepBndLib.Add(f, box, true);
+    const box = new OC.Bnd_Box(); OC.BRepBndLib.Add(f, box, true);
     const lo = box.CornerMin(), hi = box.CornerMax();
     out.push(lo.X(), lo.Y(), lo.Z(), hi.X(), hi.Y(), hi.Z());
     lo.delete(); hi.delete(); box.delete();
@@ -686,33 +626,33 @@ function surfacesMeet(a, b, pad) {
   // ponytail: one spline face near the other part sends the pair to the boolean. Intersecting two spline faces that
   // are clear of each other took up to ten times the boolean (Attention Object).
   if ([...keepA].some((i) => A.hard[i]) || [...keepB].some((j) => B.hard[j])) return true;
-  const builder = new OC.TopoDS_Builder(), ca = new OC.TopoDS_Compound(), cb = new OC.TopoDS_Compound(), progress = new OC.Message_ProgressRange_1();
+  const builder = new OC.TopoDS_Builder(), ca = new OC.TopoDS_Compound(), cb = new OC.TopoDS_Compound(), progress = new OC.Message_ProgressRange();
   let sec = null, ex = null;
   try {
     builder.MakeCompound(ca); builder.MakeCompound(cb);
     eachFace(a.wrapped, (f, i) => { if (keepA.has(i)) builder.Add(ca, f); });
     eachFace(b.wrapped, (f, i) => { if (keepB.has(i)) builder.Add(cb, f); });
-    sec = new OC.BRepAlgoAPI_Section_3(ca, cb, false); sec.Build(progress);
+    sec = new OC.BRepAlgoAPI_Section(ca, cb, false); sec.Build(progress);
     if (!sec.IsDone()) return true;
-    ex = new OC.TopExp_Explorer_2(sec.Shape(), OC.TopAbs_ShapeEnum.TopAbs_VERTEX, OC.TopAbs_ShapeEnum.TopAbs_SHAPE);
+    ex = new OC.TopExp_Explorer(sec.Shape(), OC.TopAbs_ShapeEnum.TopAbs_VERTEX, OC.TopAbs_ShapeEnum.TopAbs_SHAPE);
     return ex.More();
   } finally { for (const o of [ex, sec, progress, ca, cb, builder]) try { o?.delete(); } catch { /* gone */ } }
 }
 
 /** A shape as OCCT's binary BRep, and back (UNTRACKED: the caller owns the shape). The on-disk cell cache (cells.js). */
 export function brepToBuffer(shape) {
-  const name = `/cache-${process.pid}-${Date.now()}.brep`, progress = new OC.Message_ProgressRange_1();
+  const name = `/cache-${process.pid}-${Date.now()}.brep`, progress = new OC.Message_ProgressRange();
   try {
-    if (!OC.BinTools.Write_3(shape.wrapped, name, progress)) throw new Error('BRep write failed');
+    if (!OC.BinTools.Write(shape.wrapped, name, progress)) throw new Error('BRep write failed');
     return Buffer.from(OC.FS.readFile(name));
   } finally { progress.delete(); try { OC.FS.unlink(name); } catch { /* never written */ } }
 }
 export function brepFromBuffer(buffer) {
-  const name = `/cache-${process.pid}-${Date.now()}.brep`, progress = new OC.Message_ProgressRange_1();
+  const name = `/cache-${process.pid}-${Date.now()}.brep`, progress = new OC.Message_ProgressRange();
   const shape = new OC.TopoDS_Shape();
   try {
     OC.FS.writeFile(name, new Uint8Array(buffer));
-    if (!OC.BinTools.Read_2(shape, name, progress)) throw new Error('BRep read failed');
+    if (!OC.BinTools.Read(shape, name, progress)) throw new Error('BRep read failed');
     return kernel().cast(shape);
   } finally { progress.delete(); try { OC.FS.unlink(name); } catch { /* never written */ } }
 }
@@ -1057,8 +997,8 @@ export function brepTwistedSolid({ drawing, p0, direction, span, pitch, lefthand
       const circle = (o, reversed) => track(rc.assembleWire([rc.makeCircle(cylinderRadius, o, reversed ? flip : direction)]));
       parts.push(track(rc.loft([circle(p0, false), circle(p1, false)], { ruled: true }, true)));
       if (waveInside) {
-        parts.push(track(rc.makeFace(circle(p0, false), [track(new rc.Wire(OC.TopoDS.Wire_1(first.wrapped.Reversed())))])));
-        parts.push(track(rc.makeFace(circle(p1, false), [track(new rc.Wire(OC.TopoDS.Wire_1(last.wrapped.Reversed())))])));
+        parts.push(track(rc.makeFace(circle(p0, false), [track(new rc.Wire(OC.TopoDS.Wire(first.wrapped.Reversed())))])));
+        parts.push(track(rc.makeFace(circle(p1, false), [track(new rc.Wire(OC.TopoDS.Wire(last.wrapped.Reversed())))])));
       } else {
         parts.push(track(rc.makeFace(first, [circle(p0, true)])), track(rc.makeFace(last, [circle(p1, true)])));
       }
@@ -1082,9 +1022,9 @@ function guidedSweep(profileWire, spine, rail, { contact = true, transition = 'r
     right: OC.BRepBuilderAPI_TransitionMode.BRepBuilderAPI_RightCorner,
   };
   if (modes[transition]) builder.SetTransitionMode(modes[transition]);
-  builder.SetMode_5(rail.wrapped, false, contact ? OC.BRepFill_TypeOfContact.BRepFill_Contact : OC.BRepFill_TypeOfContact.BRepFill_NoContact);
-  builder.Add_1(profileWire.wrapped, contact, transition === 'round');
-  builder.Build(new OC.Message_ProgressRange_1());
+  builder.SetMode(rail.wrapped, false, contact ? OC.BRepFill_TypeOfContact.BRepFill_Contact : OC.BRepFill_TypeOfContact.BRepFill_NoContact);
+  builder.Add(profileWire.wrapped, contact, transition === 'round');
+  builder.Build(new OC.Message_ProgressRange());
   builder.MakeSolid();
   const shape = rc.cast(builder.Shape());
   builder.delete();
@@ -1272,7 +1212,7 @@ export function brepAxisOfFace(face, fallbackRadius = null) {
 /** Merge coplanar faces and collinear edges left behind by booleans and patterns. */
 export function brepSimplify(shape) {
   return attempt('simplify', () => {
-    const u = new OC.ShapeUpgrade_UnifySameDomain_2(shape.wrapped, true, true, false);
+    const u = new OC.ShapeUpgrade_UnifySameDomain(shape.wrapped, true, true, false);
     u.Build();
     const out = track(kernel().cast(u.Shape()));
     u.delete();
@@ -1293,7 +1233,7 @@ const EDGE_SAMPLES = 96;
 
 /** An edge as positions along its length: samples [[x,y,z]…] at even parameter steps, and its tangents at both ends. */
 function edgeTrack(edge) {
-  const c = new OC.BRepAdaptor_Curve_2(edge), p = new OC.gp_Pnt_1(), v = new OC.gp_Vec_1();
+  const c = new OC.BRepAdaptor_Curve(edge), p = new OC.gp_Pnt(), v = new OC.gp_Vec();
   try {
     const u0 = c.FirstParameter(), u1 = c.LastParameter(), pts = [];
     for (let i = 0; i <= EDGE_SAMPLES; i++) { c.D1(u0 + (u1 - u0) * i / EDGE_SAMPLES, p, v); pts.push(pnt(p)); }
@@ -1349,9 +1289,9 @@ function chainStretch(chain, from, to, trash) {
       return e.u0 + (e.u1 - e.u0) * (i - 1 + Math.min(Math.max(f, 0), 1)) / EDGE_SAMPLES;
     };
     const ua = param(a), ub = param(b), lo = Math.min(ua, ub), hi = Math.max(ua, ub);
-    const curve = OC.BRep_Tool.Curve_2(e.edge, { current: 0 }, { current: 0 }), mk = new OC.BRepBuilderAPI_MakeEdge_25(curve, lo, hi);
+    const curve = OC.BRep_Tool.Curve(e.edge).returnValue, mk = new OC.BRepBuilderAPI_MakeEdge(curve, lo, hi);
     trash.push(curve, mk);
-    const piece = mk.Edge(), c = new OC.BRepAdaptor_Curve_2(piece), p = new OC.gp_Pnt_1(), v = new OC.gp_Vec_1();
+    const piece = mk.Edge(), c = new OC.BRepAdaptor_Curve(piece), p = new OC.gp_Pnt(), v = new OC.gp_Vec();
     trash.push(c, p, v);
     const N = Math.max(16, Math.ceil((b - a) / 0.25)), seg = [];   // 0.25 mm steps: the chord error stays far under the on-the-seam test
     for (let i = 0; i <= N; i++) seg.push(pnt(c.Value(lo + (hi - lo) * i / N)));
@@ -1405,8 +1345,8 @@ function stretchBlock(st, reach, trash, progress) {
   const n0 = unit3(chord) ?? st.start.t, x0 = unit3(cross3(n0, Math.abs(n0[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0])), y0 = cross3(n0, x0);
   const bulge = Math.max(...st.line.map((q) => { const d = sub3(q, p0), along = dot3(d, n0); return Math.hypot(...d.map((c, k) => c - n0[k] * along)); }));
   const half = reach + bulge, origin = p0.map((c, k) => c - half * n0[k]);
-  const o0 = new OC.gp_Pnt_3(...origin), nd0 = new OC.gp_Dir_4(...n0), xd0 = new OC.gp_Dir_4(...x0), ax0 = new OC.gp_Ax2_2(o0, nd0, xd0);
-  const box = new OC.BRepPrimAPI_MakeCylinder_3(ax0, half, len + 2 * half);   // round, not square: a cylinder cuts out of tube-shaped parts several times faster than flat sides do
+  const o0 = new OC.gp_Pnt(...origin), nd0 = new OC.gp_Dir(...n0), xd0 = new OC.gp_Dir(...x0), ax0 = new OC.gp_Ax2(o0, nd0, xd0);
+  const box = new OC.BRepPrimAPI_MakeCylinder(ax0, half, len + 2 * half);   // round, not square: a cylinder cuts out of tube-shaped parts several times faster than flat sides do
   trash.push(o0, nd0, xd0, ax0, box);
   let block = box.Shape();
   const S = 8 * (len + half);
@@ -1418,15 +1358,15 @@ function stretchBlock(st, reach, trash, progress) {
 function sliceBeyond(block, p, n, S, trash, progress) {
   const x = unit3(cross3(n, Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0])), y = cross3(n, x);
   const corner = p.map((c, k) => c - S * x[k] - S * y[k]);
-  const o = new OC.gp_Pnt_3(...corner), nd = new OC.gp_Dir_4(...n), xd = new OC.gp_Dir_4(...x), ax = new OC.gp_Ax2_2(o, nd, xd);
-  const beyond = new OC.BRepPrimAPI_MakeBox_5(ax, 2 * S, 2 * S, 2 * S), cut = new OC.BRepAlgoAPI_Cut_3(block, beyond.Shape(), progress);
+  const o = new OC.gp_Pnt(...corner), nd = new OC.gp_Dir(...n), xd = new OC.gp_Dir(...x), ax = new OC.gp_Ax2(o, nd, xd);
+  const beyond = new OC.BRepPrimAPI_MakeBox(ax, 2 * S, 2 * S, 2 * S), cut = new OC.BRepAlgoAPI_Cut(block, beyond.Shape(), progress);
   trash.push(o, nd, xd, ax, beyond, cut);
   return cut.Shape();
 }
 
 /** A box from corner to corner: the block for a whole seam, or for a small closed loop filleted in one go. */
 function wholeBlock(lo, hi, trash) {
-  const a = new OC.gp_Pnt_3(...lo), b = new OC.gp_Pnt_3(...hi), box = new OC.BRepPrimAPI_MakeBox_4(a, b);
+  const a = new OC.gp_Pnt(...lo), b = new OC.gp_Pnt(...hi), box = new OC.BRepPrimAPI_MakeBox(a, b);
   trash.push(a, b, box);
   return box.Shape();
 }
@@ -1437,7 +1377,7 @@ function wholeBlock(lo, hi, trash) {
  * the seam's ends it stops (default 0.1 × radius, at least 0.2); `reach`: how far the block extends around the seam (default 3 × radius + 1).
  */
 export function brepLocalFillet(shape, edges, radius, { runout = null, setback = null, reach = null } = {}) {
-  const progress = new OC.Message_ProgressRange_1();
+  const progress = new OC.Message_ProgressRange();
   const solidsIn = [...kernel().iterTopo(shape.wrapped, 'solid')].length;
   const around = reach ?? radius * 3 + 1, back = setback ?? Math.max(0.2, radius * 0.1), tip = Math.max(radius * 0.05, 0.05);
   const trace = process.env.CADGANG_FILLET_TRACE ? (m, t0) => console.error(`  [fillet] ${m} ${Date.now() - t0} ms`) : () => {};
@@ -1469,39 +1409,39 @@ export function brepLocalFillet(shape, edges, radius, { runout = null, setback =
           // On a body with lofted faces the kernel sometimes answers a Common with nothing and no error: ask again
           // the other way round, then with a hair of fuzz, before giving up.
           const hasEdges = (sh) => !kernel().iterTopo(sh, 'edge').next().done;
-          let taken = new OC.BRepAlgoAPI_Common_3(cur, block, progress); trash.push(taken);
-          if (!hasEdges(taken.Shape())) { taken = new OC.BRepAlgoAPI_Common_3(block, cur, progress); trash.push(taken); if (process.env.CADGANG_FILLET_TRACE) console.error('  [fillet] empty piece, asked the other way round'); }
+          let taken = new OC.BRepAlgoAPI_Common(cur, block, progress); trash.push(taken);
+          if (!hasEdges(taken.Shape())) { taken = new OC.BRepAlgoAPI_Common(block, cur, progress); trash.push(taken); if (process.env.CADGANG_FILLET_TRACE) console.error('  [fillet] empty piece, asked the other way round'); }
           if (!hasEdges(taken.Shape())) {
-            const la = new OC.TopTools_ListOfShape_1(), lt = new OC.TopTools_ListOfShape_1(); taken = new OC.BRepAlgoAPI_Common_1(); trash.push(taken, la, lt);
-            la.Append_1(cur); lt.Append_1(block); taken.SetArguments(la); taken.SetTools(lt); taken.SetFuzzyValue(1e-3); taken.Build(progress);
+            const la = new OC.NCollection_List_TopoDS_Shape(), lt = new OC.NCollection_List_TopoDS_Shape(); taken = new OC.BRepAlgoAPI_Common(); trash.push(taken, la, lt);
+            la.Append(cur); lt.Append(block); taken.SetArguments(la); taken.SetTools(lt); taken.SetFuzzyValue(1e-3); taken.Build(progress);
             if (process.env.CADGANG_FILLET_TRACE) console.error('  [fillet] empty piece, asked with fuzz');
           }
-          const outside = new OC.BRepAlgoAPI_Cut_3(cur, block, progress);
+          const outside = new OC.BRepAlgoAPI_Cut(cur, block, progress);
           trash.push(outside);
           const fil = new OC.BRepFilletAPI_MakeFillet(taken.Shape(), OC.ChFi3d_FilletShape.ChFi3d_Rational); trash.push(fil);
           let added = 0, seen = 0, nearest = Infinity;
           for (const sub of kernel().iterTopo(taken.Shape(), 'edge')) {
-            const e = OC.TopoDS.Edge_1(sub), c = new OC.BRepAdaptor_Curve_2(e);
+            const e = OC.TopoDS.Edge(sub), c = new OC.BRepAdaptor_Curve(e);
             const u0 = c.FirstParameter(), u1 = c.LastParameter();
             const on = [0, 0.25, 0.5, 0.75, 1].map((f) => alongPolyline(st.line, st.at, pnt(c.Value(u0 + (u1 - u0) * f))));
             c.delete(); seen++; nearest = Math.min(nearest, Math.max(...on.map((h) => h.distance)));
             if (on.some((h) => h.distance > 0.01) || Math.abs(on[4].where - on[0].where) < 1e-3) continue;   // not the seam
             const span = st.at[st.at.length - 1], rAt = (h) => r0 + (r1 - r0) * (span > 0 ? h.where / span : 0);
             try {
-              if (r0 === r1) fil.Add_2(radius, e); else fil.Add_3(rAt(on[0]), rAt(on[4]), e);
+              if (r0 === r1) fil.Add(radius, e); else fil.Add(rAt(on[0]), rAt(on[4]), e);
               added++;
             } catch { /* already part of a contour that an earlier edge started */ }
           }
           if (!added) {
-            const vol = (sh) => { const g = new OC.GProp_GProps_1(); try { OC.BRepGProp.VolumeProperties_1(sh, g, false, false, false); return g.Mass().toFixed(0); } catch { return '?'; } finally { g.delete(); } };
+            const vol = (sh) => { const g = new OC.GProp_GProps(); try { OC.BRepGProp.VolumeProperties(sh, g, false, false, false); return g.Mass().toFixed(0); } catch { return '?'; } finally { g.delete(); } };
             console.error(`  [fillet] block ${vol(block)} mm3, piece ${vol(taken.Shape())} mm3, ends ${JSON.stringify([st.start, st.finish].map((q) => [q.p.map((c) => +c.toFixed(1)), q.t.map((c) => +c.toFixed(2))]))}`);
           }
           if (!added) throw new GraphError(`fillet: lost the seam near [${where}] inside its block (stretch ${from.toFixed(1)}-${to.toFixed(1)} of ${L.toFixed(1)} mm; ${seen} edges there, the closest ${nearest.toFixed(3)} mm off the seam) — try a smaller reach`);
           try { fil.Build(progress); } catch (e) { throw new GraphError(`fillet: the local fillet near [${where}] failed too (${occtMessage(e)}) — try a smaller radius or a longer setback`); }
           if (!fil.IsDone()) throw new GraphError(`fillet: the local fillet near [${where}] failed too — try a smaller radius or a longer setback`);
           // the two pieces only touch, on the block's flat faces: say so (glue) and the fuse skips looking for overlaps
-          const fuse = new OC.BRepAlgoAPI_Fuse_1(), fa = new OC.TopTools_ListOfShape_1(), ft = new OC.TopTools_ListOfShape_1(); trash.push(fuse, fa, ft);
-          fa.Append_1(outside.Shape()); ft.Append_1(fil.Shape()); fuse.SetArguments(fa); fuse.SetTools(ft);
+          const fuse = new OC.BRepAlgoAPI_Fuse(), fa = new OC.NCollection_List_TopoDS_Shape(), ft = new OC.NCollection_List_TopoDS_Shape(); trash.push(fuse, fa, ft);
+          fa.Append(outside.Shape()); ft.Append(fil.Shape()); fuse.SetArguments(fa); fuse.SetTools(ft);
           fuse.SetGlue(OC.BOPAlgo_GlueEnum.BOPAlgo_GlueShift); fuse.Build(progress);
           cur = unified(fuse.Shape());   // merges the faces the block's cuts split back together
           trace(`near [${where}] stretch ${from.toFixed(1)}-${to.toFixed(1)} of ${L.toFixed(1)} mm`, t0);
@@ -1511,7 +1451,7 @@ export function brepLocalFillet(shape, edges, radius, { runout = null, setback =
       }
     }
     const check = new OC.BRepCheck_Analyzer(cur, true, false);
-    const sound = check.IsValid_2(); check.delete();
+    const sound = check.IsValid(); check.delete();
     const out = track(kernel().cast(cur));
     if (!sound || [...kernel().iterTopo(cur, 'solid')].length !== solidsIn) throw new GraphError('fillet: the local fillet could not be fused back into one valid solid');
     return out;
@@ -1531,14 +1471,14 @@ function filletBuild(wrapped, items, from, trash, progress) {
   const far = (q, o) => Math.hypot(...sub3(q, o));
   for (const { edge, r, law } of items) {
     const before = fil.NbContours(), constant = !law && r[0] === r[1];
-    try { if (constant) fil.Add_2(r[0], edge); else fil.Add_1(edge); } catch { continue; }
+    try { if (constant) fil.Add(r[0], edge); else fil.Add(edge); } catch { continue; }
     if (constant || fil.NbContours() === before) continue;   // constant, or already on a seam an earlier edge started
     const ic = fil.NbContours(), closed = fil.Closed(ic);
     const v0 = fil.FirstVertex(ic), v1 = fil.LastVertex(ic), p0 = pnt(OC.BRep_Tool.Pnt(v0)), p1 = pnt(OC.BRep_Tool.Pnt(v1));
     const startsAtFirst = closed || (from ? far(p0, from) <= far(p1, from) : ((p0[2] - p1[2]) || (p0[1] - p1[1]) || (p0[0] - p1[0])) <= 0);
     if (!law) {
       if (closed) throw new GraphError('fillet: [start, end] needs a seam with two ends, and this one is a closed loop — give it one radius, or stops [[0, r], …, [1, r]]');
-      fil.SetRadius_6(startsAtFirst ? r[0] : r[1], ic, v0); fil.SetRadius_6(startsAtFirst ? r[1] : r[0], ic, v1);
+      fil.SetRadius(startsAtFirst ? r[0] : r[1], ic, v0); fil.SetRadius(startsAtFirst ? r[1] : r[0], ic, v1);
       continue;
     }
     // A law: the radius at 17 places along every edge of the seam, which the kernel interpolates. Each edge is
@@ -1550,20 +1490,20 @@ function filletBuild(wrapped, items, from, trash, progress) {
     }
     let cum = 0;
     tracks.forEach(({ tr, fwd }, j) => {
-      const K = 16, arr = new OC.TColgp_Array1OfPnt2d_2(1, K + 1); trash.push(arr);
+      const K = 16, arr = new OC.NCollection_Array1_gp_Pnt2d(1, K + 1); trash.push(arr);
       for (let k = 0; k <= K; k++) {
         const i = Math.round(k / K * EDGE_SAMPLES), pi = fwd ? i : EDGE_SAMPLES - i;
         const t = L > 0 ? (cum + (fwd ? tr.at[pi] : tr.length - tr.at[pi])) / L : 0;
-        const g = new OC.gp_Pnt2d_3(k / K, Math.max(law(tr.pts[pi], startsAtFirst ? t : 1 - t), 0.02));
+        const g = new OC.gp_Pnt2d(k / K, Math.max(law(tr.pts[pi], startsAtFirst ? t : 1 - t), 0.02));
         arr.SetValue(k + 1, g); g.delete();
       }
-      fil.SetRadius_4(arr, ic, j + 1); cum += tr.length;
+      fil.SetRadius(arr, ic, j + 1); cum += tr.length;
     });
   }
   if (!fil.NbContours()) throw new GraphError('fillet: none of the selected edges can be filleted');
   fil.Build(progress);
   if (!fil.IsDone()) throw new GraphError('fillet failed: the radius or distance is too large for the neighbouring faces — reduce it, or fillet/chamfer fewer edges at once');
-  const out = fil.Shape(), check = new OC.BRepCheck_Analyzer(out, true, false), sound = check.IsValid_2(); check.delete();
+  const out = fil.Shape(), check = new OC.BRepCheck_Analyzer(out, true, false), sound = check.IsValid(); check.delete();
   // The kernel also answers a radius that cannot fit with a broken shape and no error (a box filleted past half
   // its height came back with more volume than the box).
   if (!sound) throw new GraphError('fillet failed: the radius or distance is too large for the neighbouring faces — reduce it, or fillet/chamfer fewer edges at once (the kernel built a broken shape)');
@@ -1578,7 +1518,7 @@ export function brepEdgeDistance(edge) { const tr = edgeTrack(edge); return (p) 
 
 /** Fillet every item of `shape` in one build: { edge, r: [a, b] }, or { edge, law: (point, t) => radius } with t 0…1 along the seam. */
 export function brepFillet(shape, items, { from = null } = {}) {
-  const progress = new OC.Message_ProgressRange_1(), trash = [progress];
+  const progress = new OC.Message_ProgressRange(), trash = [progress];
   try { return track(kernel().cast(filletBuild(shape.wrapped, items, from, trash, progress))); } finally { released(trash); }
 }
 
@@ -1588,7 +1528,7 @@ export function brepFillet(shape, items, { from = null } = {}) {
  * Returns { shape (null when no seam took a fillet), reduced: [{ at, r, to }], skipped: [{ at, r }] }.
  */
 export function brepFilletEach(shape, items, { from = null, budgetMs = 30000 } = {}) {
-  const progress = new OC.Message_ProgressRange_1(), trash = [progress], started = Date.now(), reduced = [], skipped = [];
+  const progress = new OC.Message_ProgressRange(), trash = [progress], started = Date.now(), reduced = [], skipped = [];
   const solids = (w) => [...kernel().iterTopo(w, 'solid')].length, solidsIn = solids(shape.wrapped);
   let cur = shape.wrapped, done = 0;
   try {
@@ -1596,7 +1536,7 @@ export function brepFilletEach(shape, items, { from = null, budgetMs = 30000 } =
       // What is left of this edge on the body as it now stands: an earlier seam's fillet may have trimmed it, or run through it.
       const tr = edgeTrack(it.edge), tol = 0.01 + 0.01 * tr.length / EDGE_SAMPLES, live = [];
       for (const sub of kernel().iterTopo(cur, 'edge')) {
-        const e = OC.TopoDS.Edge_1(sub), c = new OC.BRepAdaptor_Curve_2(e), u0 = c.FirstParameter(), u1 = c.LastParameter();
+        const e = OC.TopoDS.Edge(sub), c = new OC.BRepAdaptor_Curve(e), u0 = c.FirstParameter(), u1 = c.LastParameter();
         const on = [0, 0.25, 0.5, 0.75, 1].map((f) => alongPolyline(tr.pts, tr.at, pnt(c.Value(u0 + (u1 - u0) * f))));
         c.delete();
         if (on.every((h) => h.distance < tol) && Math.abs(on[4].where - on[0].where) > 1e-3) live.push(e);
@@ -1677,16 +1617,16 @@ export function brepDraft(shape, faces, angle, pull, neutralAt) {
   if (!Number.isFinite(angle) || angle === 0) throw new GraphError('Draft angle must be a non-zero number of degrees');
   return attempt('draft', () => {
     const rc = kernel();
-    const builder = new OC.BRepOffsetAPI_DraftAngle_2(shape.wrapped);
-    const dir = new OC.gp_Dir_4(...pull);
-    const pln = new OC.gp_Pln_3(new OC.gp_Pnt_3(...neutralAt), dir);
+    const builder = new OC.BRepOffsetAPI_DraftAngle(shape.wrapped);
+    const dir = new OC.gp_Dir(...pull);
+    const pln = new OC.gp_Pln(new OC.gp_Pnt(...neutralAt), dir);
     for (const f of faces) {
       builder.Add(f.wrapped, dir, (angle * Math.PI) / 180, pln, false);
       if (!builder.AddDone()) {
         throw new GraphError('draft: a selected face cannot be drafted — it must be planar and meet the neutral plane');
       }
     }
-    builder.Build(new OC.Message_ProgressRange_1());
+    builder.Build(new OC.Message_ProgressRange());
     const out = track(rc.cast(builder.Shape()));
     builder.delete();
     return out;
@@ -1784,37 +1724,36 @@ function namedSolids(shape, name) {
 
 function namedStep(shape, name) {
   const file = `/export-${Date.now()}-${Math.random().toString(36).slice(2)}.step`;
-  const str = (s) => new OC.TCollection_ExtendedString_2(s, true);
+  const str = (s) => new OC.TCollection_ExtendedString(s, true);
   const doc = new OC.TDocStd_Document(str('XmlOcaf'));
   try {
     OC.XCAFDoc_ShapeTool.SetAutoNaming(false);
-    const tool = OC.XCAFDoc_DocumentTool.ShapeTool(doc.Main()).get();
+    const tool = OC.XCAFDoc_DocumentTool.ShapeTool(doc.Main());
     // the shape as it was built: a compound is an assembly, a compound inside it a sub-assembly (a cell's groups), the solids its parts
     const root = tool.AddShape(shape.wrapped, true, false);
-    OC.TDataStd_Name.Set_1(root, str(name));
+    OC.TDataStd_Name.Set(root, str(name));
     let g = 0;   // sub-assemblies by walking the components (child labels 1, 2, …): an explorer stops at the first compound it meets
     const groups = (asm) => {
       for (let t = 1, comp; !(comp = asm.FindChild(t, false)).IsNull(); t++) {
         const ref = new OC.TDF_Label();
-        if (OC.XCAFDoc_ShapeTool.GetReferredShape(comp, ref) && OC.XCAFDoc_ShapeTool.IsAssembly(ref)) { OC.TDataStd_Name.Set_1(ref, str(`${name} group ${++g}`)); groups(ref); }
+        if (OC.XCAFDoc_ShapeTool.GetReferredShape(comp, ref) && OC.XCAFDoc_ShapeTool.IsAssembly(ref)) { OC.TDataStd_Name.Set(ref, str(`${name} group ${++g}`)); groups(ref); }
       }
     };
     groups(root);
     for (const { solid, name: n } of namedSolids(shape, name)) {
-      const label = tool.FindShape_2(solid, false);
-      if (!label.IsNull()) OC.TDataStd_Name.Set_1(label, str(n));
+      const label = tool.FindShape(solid, false);
+      if (!label.IsNull()) OC.TDataStd_Name.Set(label, str(n));
     }
     tool.UpdateAssemblies();
-    // the session and the document belong to the handles made from them: nothing here is freed by hand (freeing them broke the next export)
+    // the session and the document are reference-counted: nothing here is freed by hand (freeing them broke the next export)
     const session = new OC.XSControl_WorkSession();
-    const writer = new OC.STEPCAFControl_Writer_2(new OC.Handle_XSControl_WorkSession_2(session), false);
+    const writer = new OC.STEPCAFControl_Writer(session, false);
     writer.SetNameMode(true);
     writer.SetColorMode(false);
     OC.Interface_Static.SetIVal('write.step.assembly', 2);
     OC.Interface_Static.SetIVal('write.step.schema', 5);
-    const progress = new OC.Message_ProgressRange_1();
-    if (!writer.Transfer_1(new OC.Handle_TDocStd_Document_2(doc), OC.STEPControl_StepModelType.STEPControl_AsIs, null, progress)) throw new Error('transfer');
-    if (writer.Write(file) !== OC.IFSelect_ReturnStatus.IFSelect_RetDone) throw new Error('write');
+    const progress = new OC.Message_ProgressRange();
+    if (!writer.Perform(doc, file, progress)) throw new Error('write');   // not Transfer() then Write(): Transfer's "multi" prefix is a string in these bindings, never the null that means one file
     return Buffer.from(OC.FS.readFile(file));
   } finally {
     try { OC.FS.unlink(file); } catch { /* never written */ }
@@ -1831,10 +1770,10 @@ export function importStepSolids(buffer) {
   const name = `/import-${Date.now()}-${Math.random().toString(36).slice(2)}.step`;
   return attempt('STEP import', () => {
     OC.FS.writeFile(name, new Uint8Array(buffer));
-    const reader = new OC.STEPControl_Reader_1();
+    const reader = new OC.STEPControl_Reader();
     try {
       if (!reader.ReadFile(name)) throw new GraphError('the file is not readable STEP');
-      reader.TransferRoots(new OC.Message_ProgressRange_1());
+      reader.TransferRoots(new OC.Message_ProgressRange());
       return [...k.iterTopo(reader.OneShape(), 'solid')].map((s) => k.cast(s));
     } finally {
       OC.FS.unlink(name);
@@ -2055,7 +1994,7 @@ export function looseBounds(shape) {
   return keyedBounds(shape, 'loose', () => {
     const kids = compoundParts.of(shape);
     if (kids?.length) return unionBounds(kids.map(looseBounds));
-    const box = new OC.Bnd_Box_1();
+    const box = new OC.Bnd_Box();
     OC.BRepBndLib.Add(shape.wrapped, box, true);   // poles and existing triangulation: fast, never short
     const lo = box.CornerMin(), hi = box.CornerMax();
     const out = { min: [lo.X(), lo.Y(), lo.Z()], max: [hi.X(), hi.Y(), hi.Z()] };
@@ -2067,9 +2006,9 @@ export function looseBounds(shape) {
 // part is nowhere near, and a neighbour standing in one (a pin beside a gear) is clear of it in one of these frames.
 let turnLocs = null;
 const turnFrames = () => turnLocs ??= [0, 1, 2].flatMap((ax) => [1, 2, 3].map((n) => {
-  const o = new OC.gp_Pnt_3(0, 0, 0), d = new OC.gp_Dir_4(+(ax === 0), +(ax === 1), +(ax === 2)), a = new OC.gp_Ax1_2(o, d), t = new OC.gp_Trsf_1();
-  t.SetRotation_1(a, n * Math.PI / 8);
-  const loc = new OC.TopLoc_Location_2(t);
+  const o = new OC.gp_Pnt(0, 0, 0), d = new OC.gp_Dir(+(ax === 0), +(ax === 1), +(ax === 2)), a = new OC.gp_Ax1(o, d), t = new OC.gp_Trsf();
+  t.SetRotation(a, n * Math.PI / 8);
+  const loc = new OC.TopLoc_Location(t);
   for (const x of [o, d, a, t]) x.delete();
   return loc;
 }));
@@ -2082,7 +2021,7 @@ export function turnedBounds(shape) {
   let out;
   if (kids?.length) { const all = kids.map(turnedBounds); out = all[0].map((_, i) => unionBounds(all.map((b) => b[i]))); }
   else out = [looseBounds(shape), ...turnFrames().map((loc) => {
-    const turned = shape.wrapped.Moved(loc, false), box = new OC.Bnd_Box_1();
+    const turned = shape.wrapped.Moved(loc, false), box = new OC.Bnd_Box();
     OC.BRepBndLib.Add(turned, box, true);
     const lo = box.CornerMin(), hi = box.CornerMax(), b = { min: [lo.X(), lo.Y(), lo.Z()], max: [hi.X(), hi.Y(), hi.Z()] };
     lo.delete(); hi.delete(); box.delete(); turned.delete();
@@ -2097,7 +2036,7 @@ function tightBoundsOf(shape) {
   // analytic box; their triangulation is the honest extent, to its deflection.
   const faces = Array.isArray(shape.faces) ? shape.faces : [];
   const curvedFree = faces.every((f) => ['PLANE', 'CYLINDRE', 'CONE', 'SPHERE', 'TORUS'].includes(f.geomType));
-  const box = new OC.Bnd_Box_1();
+  const box = new OC.Bnd_Box();
   // Never from a triangulation when the faces are analytic: a shape someone already meshed (the pane, a draft)
   // came back grown by that mesh's deflection on every side, so a 60 mm plate measured 60.015 and failed its
   // own fitsIn(60) — or passed, depending on who looked first. Below, the box only clips the mesh's extent.

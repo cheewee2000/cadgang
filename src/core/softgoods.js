@@ -675,24 +675,24 @@ class Garment {
 function fitFace(gr, x) {
   const rc = brepKernel(), OC = rc.getOC(), { nu, nv, at, piece } = gr;
   return attempt('soft fit', () => {
-    const arr = new OC.TColgp_Array2OfPnt_2(1, nu, 1, nv);
-    for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) { const n = at(i, j), p = new OC.gp_Pnt_3(x[n * 3], x[n * 3 + 1], x[n * 3 + 2]); arr.SetValue(i + 1, j + 1, p); p.delete(); }
+    const arr = new OC.NCollection_Array2_gp_Pnt(1, nu, 1, nv);
+    for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) { const n = at(i, j), p = new OC.gp_Pnt(x[n * 3], x[n * 3 + 1], x[n * 3 + 2]); arr.SetValue(i + 1, j + 1, p); p.delete(); }
     // The relaxed grid IS the control net of a clamped uniform cubic B-spline surface: it stays inside the net's hull, so it
     // cannot ring however creased the cloth, and its parameters are known (node i sits near its Greville abscissa). The
     // surface smooths the net by less than a grid step; a crease is rounded over about one cell, which is what cloth does.
     // (Fitting a surface THROUGH the nodes instead, at 0.1 mm, rang metres wide on a strap folded over a shoulder.)
     const knots = (count) => {
-      const m = count - 2, K = new OC.TColStd_Array1OfReal_2(1, m), M = new OC.TColStd_Array1OfInteger_2(1, m), full = [];
+      const m = count - 2, K = new OC.NCollection_Array1_double(1, m), M = new OC.NCollection_Array1_int(1, m), full = [];
       for (let k = 1; k <= m; k++) { const t = (k - 1) / (m - 1); K.SetValue(k, t); M.SetValue(k, k === 1 || k === m ? 4 : 1); for (let r = 0; r < (k === 1 || k === m ? 4 : 1); r++) full.push(t); }
       const greville = Array.from({ length: count }, (_, i) => (full[i + 1] + full[i + 2] + full[i + 3]) / 3);
       return { K, M, greville };
     };
     const ku = knots(nu), kv = knots(nv);
-    const surf = new OC.Geom_BSplineSurface_1(arr, ku.K, kv.K, ku.M, kv.M, 3, 3, false, false);
+    const surf = new OC.Geom_BSplineSurface(arr, ku.K, kv.K, ku.M, kv.M, 3, 3, false, false);
     arr.delete(); ku.K.delete(); ku.M.delete(); kv.K.delete(); kv.M.delete();
-    const hs = new OC.Handle_Geom_Surface_2(surf);
+    const hs = surf;   // a transient is its own handle in these bindings
     const h = Math.min(gr.hu, gr.hv);
-    const P = new OC.gp_Pnt_1(), dU = new OC.gp_Vec_1(), dV = new OC.gp_Vec_1();
+    const P = new OC.gp_Pnt(), dU = new OC.gp_Vec(), dV = new OC.gp_Vec();
     const node = (i, j) => { const n = at(i, j); return [x[n * 3], x[n * 3 + 1], x[n * 3 + 2]]; };
     const U = ku.greville, V = kv.greville;
     let fitErr = 0;
@@ -719,28 +719,28 @@ function fitFace(gr, x) {
     // Trim: each outline segment becomes an edge whose 3D curve is fitted through points SAMPLED ON THE SURFACE every
     // grid step; the wire healer then derives the parameter curves by projection. (Building the edges from 2D curves and
     // asking the kernel to rebuild the 3D ones from them gave curves 1e16 mm long on a strap over a shoulder.)
-    const mw = new OC.BRepBuilderAPI_MakeWire_1();
+    const mw = new OC.BRepBuilderAPI_MakeWire();
     const n = piece.outline.length;
     for (let k = 0; k < n; k++) {
       const a = piece.outline[k], b = piece.outline[(k + 1) % n], len = Math.hypot(b[0] - a[0], b[1] - a[1]), m = Math.max(2, Math.ceil(len / h) + 1);
-      const a1 = new OC.TColgp_Array1OfPnt_2(1, m);
+      const a1 = new OC.NCollection_Array1_gp_Pnt(1, m);
       for (let s = 0; s < m; s++) {
         const [u, v] = invert([a[0] + ((b[0] - a[0]) * s) / (m - 1), a[1] + ((b[1] - a[1]) * s) / (m - 1)]);
         const q = surf.Value(u, v); a1.SetValue(s + 1, q);
       }
       // the samples are the CONTROL points of a clamped cubic (a curve fitted through them rang metres wide on a fold)
-      const deg = Math.min(3, m - 1), kn = m - deg + 1, K = new OC.TColStd_Array1OfReal_2(1, kn), M = new OC.TColStd_Array1OfInteger_2(1, kn);
+      const deg = Math.min(3, m - 1), kn = m - deg + 1, K = new OC.NCollection_Array1_double(1, kn), M = new OC.NCollection_Array1_int(1, kn);
       for (let k = 1; k <= kn; k++) { K.SetValue(k, (k - 1) / (kn - 1)); M.SetValue(k, k === 1 || k === kn ? deg + 1 : 1); }
-      const curve = new OC.Geom_BSplineCurve_1(a1, K, M, deg, false);
-      mw.Add_1(new OC.BRepBuilderAPI_MakeEdge_24(new OC.Handle_Geom_Curve_2(curve)).Edge());
+      const curve = new OC.Geom_BSplineCurve(a1, K, M, deg, false);
+      mw.Add(new OC.BRepBuilderAPI_MakeEdge(curve).Edge());
       a1.delete(); K.delete(); M.delete();
     }
     const wire = mw.Wire();
-    const rough = new OC.BRepBuilderAPI_MakeFace_21(hs, wire, true);
+    const rough = new OC.BRepBuilderAPI_MakeFace(hs, wire, true);
     if (!rough.IsDone()) throw new GraphError(`soft: could not trim '${piece.name}' to its outline`);
-    const sfw = new OC.ShapeFix_Wire_2(wire, rough.Face(), 0.02);
+    const sfw = new OC.ShapeFix_Wire(wire, rough.Face(), 0.02);
     sfw.Perform();   // adds the pcurves (projection onto the surface), orders and closes the wire
-    const mf = new OC.BRepBuilderAPI_MakeFace_21(hs, sfw.Wire(), true);
+    const mf = new OC.BRepBuilderAPI_MakeFace(hs, sfw.Wire(), true);
     if (!mf.IsDone()) throw new GraphError(`soft: could not trim '${piece.name}' to its outline`);
     const face = mf.Face();
     P.delete(); dU.delete(); dV.delete();
