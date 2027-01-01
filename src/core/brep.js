@@ -1843,6 +1843,12 @@ const meshOnDisk = (shape, tolerance, angularTolerance, make) => {
   try { fs.writeFileSync(file + '.tmp', v8.serialize(v)); fs.renameSync(file + '.tmp', file); } catch { /* a cache */ }
   return v;
 };
+/** The meshes and boxes kept by key, held as cellapi.js holdMemos holds the memos: as they were once the returned function is called, and nothing to disk meanwhile. */
+export function holdMeshes() {
+  const was = [meshCache, boundsCache, turnedCache, faceBoxCache].map((m) => [m, [...m]]), bytes = meshCacheBytes, dir = meshDir;
+  meshDir = null;
+  return () => { for (const [m, all] of was) { m.clear(); for (const [k, v] of all) m.set(k, v); } meshCacheBytes = bytes; meshDir = dir; };
+}
 const mergeMeshes = (parts) => {
   const positions = new Float32Array(parts.reduce((n, p) => n + p.positions.length, 0)), normals = new Float32Array(positions.length);
   const indices = new Uint32Array(parts.reduce((n, p) => n + p.indices.length, 0)), faces = [];

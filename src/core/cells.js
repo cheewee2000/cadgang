@@ -811,7 +811,9 @@ export async function evaluateCellsSettled(doc, targetId = doc.terminal, opts = 
 // ponytail: a cell that shapes its part by a clash volume draws wrong until the checked run lands.
 // cachedOnly: read, never build. One modelling cell that is not in the cache (memory or disk) and the answer is null:
 // the "before" of an edit's delta (server/cells.js) is worth a lookup, not a second build of the old model.
-function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.checks !== false, quick = false, cachedOnly = false } = {}) {
+// trial: a what-if on a copy of the document (robust.js). It reads the cache and leaves it as it was: what it builds is
+// not kept, and no older version of a cell is dropped to make room for it, so the real values still answer at once.
+function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.checks !== false, quick = false, cachedOnly = false, trial = false } = {}) {
   if (!targetId) throw new GraphError('Document has no cells to evaluate');
   const order = evaluationOrder(doc, targetId);
   const results = new Map();
@@ -891,7 +893,7 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
     // document they fill it in one evaluation, and the kernel restarts, cold, every request.
     const cellScope = beginBrepScope(), unmeasured = quick ? { skipped: false } : null;
     try {
-      if (!asserting) makeRoom(cell.id);
+      if (!asserting && !trial) makeRoom(cell.id);
       yield;   // a settling driver collects here, before this cell builds on the last one's leftovers
       const compiled = compiledFor(cell);
       progress.cell = cell.id; progress.asserting = asserting;
@@ -916,7 +918,8 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
         previous = results.get(cell.id);
         previousKey = key;
         lastGood = cell.id;
-        if (unmeasured?.skipped) { cacheResult(key + '|q', previous, entry.logs, entry.checks, entry.flats, cell.id, null); resultCache.get(key + '|q').shape.__key = key; }   // the same part to the mesh and measure memos
+        if (trial) { /* kept nowhere */ }
+        else if (unmeasured?.skipped) { cacheResult(key + '|q', previous, entry.logs, entry.checks, entry.flats, cell.id, null); resultCache.get(key + '|q').shape.__key = key; }   // the same part to the mesh and measure memos
         else cacheResult(key, previous, entry.logs, entry.checks, entry.flats, cell.id, dir);
       }
     } catch (err) {
