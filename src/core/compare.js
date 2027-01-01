@@ -200,7 +200,8 @@ const boxOverlap = (a, b) => {
 
 /**
  * Compare two revisions. `olds` and `news` are bodies: {name, path?, positions, indices?, faces?} (bodiesOf makes
- * them from an import; `faces` is the count of B-rep faces, when the file has them).
+ * them from an import; `faces` is the count of B-rep faces, when the file has them). A body with no `positions` is
+ * taken as measured already ({name, faces?, ...measureBody(b)}): delta.js keeps an edit's "before" that way, not its mesh.
  *
  * Bodies are paired in this order, each pass taking the nearest pairs first from what the last left:
  *   1. the same name, shape and place                    → unchanged
@@ -220,8 +221,8 @@ const boxOverlap = (a, b) => {
  *   added, removed: volume, box
  */
 export function compareBodies(olds, news, tol = TOL) {
-  const O = olds.map((b) => ({ ...measureBody(b), name: b.name ?? '', path: (b.path ?? []).join('/'), faces: b.faces ?? null }));
-  const N = news.map((b) => ({ ...measureBody(b), name: b.name ?? '', path: (b.path ?? []).join('/'), faces: b.faces ?? null }));
+  const measured = (b) => ({ ...(b.positions ? measureBody(b) : b), name: b.name ?? '', path: (b.path ?? []).join('/'), faces: b.faces ?? null });
+  const O = olds.map(measured), N = news.map(measured);
   const named = (b) => !UNNAMED.test(b.name);
   const freeO = new Set(O.keys()), freeN = new Set(N.keys()), pairs = [];
 

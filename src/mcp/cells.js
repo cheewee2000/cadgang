@@ -276,6 +276,10 @@ turns the user sits through. To change existing code send 'edits' (find-and-repl
  * loop. So the description is this card, sized to arrive whole, and the reference is one cadgang_reference call.
  * test/mcp-module.test.js holds every description under the cut.
  */
+// Said by the tools that edit a cell: the delta is only worth its tokens if the model reads the flag. Not in cadgang_cells_add's
+// description, which is full (Claude Code cuts one near 4,000 characters, test/mcp-module.test.js): there the 'expect' argument says it.
+const DELTA = `The answer's 'delta' lists the bodies of the output this edit changed, one line each (volume and box, a move, added, removed), and counts the rest. Its 'alsoChanged' are changed bodies the edit was not aimed at: any body not named for the edited cell or, with 'expect', not named there. Read it on every edit; if one of them should have stayed as it was, fix the edit before building on it.`;
+
 const CELL_CARD = `A cell program is ES-module source with exactly two exports. Millimetres.
 
   export const params = { w: 60, d: 40, h: 24, r: 3 };
@@ -331,13 +335,19 @@ export function registerCellTools(server, { call, ok, fail, base, headers }) {
       .describe('true: also return a rendered picture of the result (no cadgang_cells_render call needed); {yaw, pitch} picks the view'),
     done: z.array(z.string()).optional()
       .describe("Ids of the user's notes (markups) this change answers: marked done once the cell evaluates ok, so no cadgang_markup_done call is needed. Left open if it fails."),
+    expect: z.array(z.string()).optional()
+      .describe("Names of the bodies this edit is meant to change, e.g. ['lid', 'gasket'] (default: the bodies named for the edited cell). The answer's 'delta' lists every body of the output that changed, and the ones not named here under 'alsoChanged': read that on every edit. Pass it when other bodies are meant to follow the edit (shared dimensions, a part the fasteners sit on) or the cell's bodies carry other names; [] says no body should change."),
   };
-  async function after(result, id, { evaluate = true, look, done } = {}) {
+  /** Before an edit: the server notes the output as it stands, to tell the delta from (no build; an older server has no such route, and then there is no delta). */
+  const baseline = () => call('/cells/baseline', { method: 'POST' }).catch(() => null);
+  const deltaQuery = (id, expect) => `&delta=1&edited=${encodeURIComponent(id)}${expect ? `&expect=${encodeURIComponent(JSON.stringify(expect))}` : ''}`;
+  async function after(result, id, { evaluate = true, look, done, expect } = {}) {
     if (!evaluate && !look && !done?.length) return ok(result);
     const out = { cell: { id: result.id, status: result.status, params: result.params } }, content = [];   // not the code back again: Claude just wrote it
     if (evaluate) {
       try {
-        let ev = await call('/cells/evaluate?stopOnError=0');
+        let ev = await call(`/cells/evaluate?stopOnError=0${deltaQuery(id, expect)}`);
+        const delta = ev.delta;   // of the output, so from this run and not the cell's own below
         if (id && !ev.order.includes(id)) ev = await call(`/cells/evaluate?stopOnError=0&cell=${encodeURIComponent(id)}`);   // off the output's chain: evaluate it itself
         const tell = (c) => c.id === id || c.status !== 'ok' || c.logs?.length;
         out.evaluation = {
@@ -348,6 +358,7 @@ export function registerCellTools(server, { call, ok, fail, base, headers }) {
           failing: ev.assertions.filter((a) => !a.ok),
           measures: ev.measures,
         };
+        if (delta !== undefined) out.delta = delta;
       } catch (e) { out.evaluation = { error: e.message }; }
     }
     if (done?.length) {   // the note goes green when its change is on screen, not before
@@ -483,10 +494,11 @@ ${CELL_CARD}`,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ checks, evaluate, look, done, ...args }) => {
+    async ({ checks, evaluate, look, done, expect, ...args }) => {
       try {
         if (checks !== undefined) await call('/cells/document/checks', { method: 'POST', body: { on: checks } });
-        return after(await call('/cells', { method: 'POST', body: args }), args.id, { evaluate, look, done });
+        await baseline();
+        return after(await call('/cells', { method: 'POST', body: args }), args.id, { evaluate, look, done, expect });
       } catch (e) { return fail(e); }
     }
   );
@@ -500,6 +512,8 @@ ${CELL_CARD}`,
 Use this for PARAMETERS — that is the whole point of hoisting them. Changing a param re-runs the committed program and leaves the cell 'ok'; turning a knob is not a change of intent.
 
 Editing 'prompt' here marks the cell 'stale' and does NOT touch the geometry. Editing 'code' here marks it 'diverged'. To change what the part IS, edit the prompt and then call cadgang_cells_compile with the new code — that is the only route back to 'ok', and it records the provenance.
+
+${DELTA}
 
 ${CELL_STATUS}`,
       inputSchema: {
@@ -517,11 +531,12 @@ ${CELL_STATUS}`,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ id, checks, evaluate, look, done, edits, ...body }) => {
+    async ({ id, checks, evaluate, look, done, expect, edits, ...body }) => {
       try {
         if (checks !== undefined) await call('/cells/document/checks', { method: 'POST', body: { on: checks } });
         if (edits?.length) body.code = await editedCode(id, edits);
-        return after(await call(`/cells/${encodeURIComponent(id)}`, { method: 'PATCH', body }), id, { evaluate, look, done });
+        await baseline();
+        return after(await call(`/cells/${encodeURIComponent(id)}`, { method: 'PATCH', body }), id, { evaluate, look, done, expect });
       } catch (e) { return fail(e); }
     }
   );
@@ -536,6 +551,8 @@ This is the only path back to status 'ok'. It is deliberately separate from cadg
 
 Params the new program still declares keep whatever value the user had dialled in; params it dropped are removed.
 
+${DELTA}
+
 The everyday cell API is in cadgang_cells_add's description; cadgang_reference {topic: 'cells'} is the whole of it.`,
       inputSchema: {
         id: z.string().describe('Cell id'),
@@ -548,11 +565,12 @@ The everyday cell API is in cadgang_cells_add's description; cadgang_reference {
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ id, evaluate, look, done, edits, ...body }) => {
+    async ({ id, evaluate, look, done, expect, edits, ...body }) => {
       try {
         if (edits?.length) body.code = await editedCode(id, edits);
         if (body.code == null) throw new Error("cadgang_cells_compile needs 'code' or 'edits'");
-        return after(await call(`/cells/${encodeURIComponent(id)}/compile`, { method: 'POST', body }), id, { evaluate, look, done });
+        await baseline();
+        return after(await call(`/cells/${encodeURIComponent(id)}/compile`, { method: 'POST', body }), id, { evaluate, look, done, expect });
       } catch (e) { return fail(e); }
     }
   );
@@ -561,13 +579,23 @@ The everyday cell API is in cadgang_cells_add's description; cadgang_reference {
     'cadgang_cells_delete',
     {
       title: 'Delete a cell',
-      description: 'Remove a cell from the stack. Refused while a later cell references it — rewire that cell first.',
-      inputSchema: { id: z.string().describe('Cell id') },
+      description: `Remove a cell from the stack. Refused while a later cell references it — rewire that cell first.
+
+The stack is evaluated after, and the answer says which cells no longer build ('broken'). ${DELTA}`,
+      inputSchema: { id: z.string().describe('Cell id'), evaluate: AFTER.evaluate, expect: AFTER.expect },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
-    async ({ id }) => {
+    async ({ id, evaluate = true, expect }) => {
       try {
-        return ok(await call(`/cells/${encodeURIComponent(id)}`, { method: 'DELETE' }));
+        await baseline();
+        const out = await call(`/cells/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        if (evaluate) try {
+          const ev = await call(`/cells/evaluate?stopOnError=0${deltaQuery(id, expect)}`);
+          const broken = ev.cells.filter((c) => c.status !== 'ok' && c.status !== 'skipped').map((c) => ({ id: c.id, status: c.status, error: c.error }));
+          if (broken.length) out.broken = broken;
+          if (ev.delta !== undefined) out.delta = ev.delta;
+        } catch { /* the last cell went: nothing is left to evaluate */ }
+        return ok(out);
       } catch (e) { return fail(e); }
     }
   );
