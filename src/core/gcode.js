@@ -263,9 +263,17 @@ export function fitArcs(pts, tol = 0.01) {
       if (!c) break;
       best = { from: i, to: j, ...c };
     }
-    if (best) { out.push(best); i = best.to; } else i++;
+    // a stretch that a straight line follows just as well is a line: a side broken into collinear points (tabs do that)
+    // plus the first step of a corner fits a circle kilometres wide, whose I and J a controller cannot hold
+    if (best && bulge(pts, best) > tol) { out.push(best); i = best.to; } else i++;
   }
   return out;
+}
+const ARC_MAX_R = 2000;   // mm. Past this an arc is written as its lines: GRBL keeps I and J in 32-bit floats, good to about a micron here
+/** How far the arc stands off the straight line between its ends. */
+function bulge(pts, { from, to, cx, cy }) {
+  const R = Math.hypot(pts[from][0] - cx, pts[from][1] - cy), c = Math.hypot(pts[to][0] - pts[from][0], pts[to][1] - pts[from][1]);
+  return R - Math.sqrt(Math.max(0, R * R - c * c / 4));
 }
 function onCircle(pts, i, j, tol) {
   const [ax, ay] = pts[i], [bx, by] = pts[(i + j) >> 1], [ex, ey] = pts[j];
@@ -274,6 +282,7 @@ function onCircle(pts, i, j, tol) {
   const a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, e2 = ex * ex + ey * ey;
   const cx = (a2 * (by - ey) + b2 * (ey - ay) + e2 * (ay - by)) / d, cy = (a2 * (ex - bx) + b2 * (ax - ex) + e2 * (bx - ax)) / d;
   const R = Math.hypot(ax - cx, ay - cy), cw = d < 0;
+  if (R > ARC_MAX_R) return null;
   let sweep = 0;
   for (let k = i; k <= j; k++) {
     if (Math.abs(Math.hypot(pts[k][0] - cx, pts[k][1] - cy) - R) > tol) return null;

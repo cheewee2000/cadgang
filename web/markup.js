@@ -644,7 +644,7 @@ export function createMarkup({ THREE, renderer, scene, getCamera, orbit, getTarg
       else { x = tail.x - w / 2; y = dy > 0 ? tail.y + GAP : tail.y - GAP - h; }
       x = Math.max(SPACE, Math.min(r.width - w - SPACE, x));
       y = Math.max(SPACE, Math.min(r.height - h - SPACE, y));
-      out.push({ el, item, text: item.text, x, y, w, h, color: item.color || COLOR });
+      out.push({ el, item, text: item.text, x, y, w, h, color: inkOf(item) });
     }
     out.sort((a, b) => a.y - b.y || a.x - b.x);
     for (let i = 0; i < out.length; i++) {
@@ -1011,6 +1011,7 @@ export function createMarkup({ THREE, renderer, scene, getCamera, orbit, getTarg
     const px = 12 * k, pad = 8 * k, line = 16 * k;
     ctx.font = `${px}px "Space Mono", monospace`; ctx.textBaseline = 'middle';
     for (const t of tags) {
+      ctx.globalAlpha = t.item.done ? DONE_ALPHA : 1;   // as the page shows it: acted on, kept as a record
       const x = t.x * k, w = t.w * k;
       const rows = [];   // the same wrap the tag has: words to the tag's width
       for (const para of t.text.split('\n')) {
@@ -1029,6 +1030,7 @@ export function createMarkup({ THREE, renderer, scene, getCamera, orbit, getTarg
       const top = y + (h - rows.length * line) / 2 + line / 2;
       rows.forEach((text, i) => ctx.fillText(text, x + pad + 3 * k, top + i * line));
     }
+    ctx.globalAlpha = 1;
     return c.toDataURL('image/png');
   }
 
