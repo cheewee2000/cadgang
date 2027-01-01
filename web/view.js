@@ -40,6 +40,7 @@ import { turnAbout as turnOrbit, yawPitchOf, offsetOf } from './orbitmath.js';
 import { createSoftGrab } from './softgrab.js';
 import { TIPS, pickTip } from './tips.js';
 import { partsList, partsTsv } from './bom.js';
+import { recentLabel } from './recent.js';
 
 const $ = (s) => document.querySelector(s);
 const ui = { edges: true, wire: false, grid: true, ruler: false, units: 'mm', look: 'shaded', ortho: false, flat: false, color: false, mode: 'explode' };   // mode: what a drag and the right-click menu do to a part: 'explode' slides it out, 'joint' moves it on its joint // flat: a 2D drawing is open
@@ -2827,23 +2828,24 @@ function remember(paths) {
   const k = paths.join('|');
   const list = [{ paths, at: new Date().toISOString() }, ...recentList().filter((r) => r.paths.join('|') !== k)].slice(0, 100);
   try { localStorage.setItem(RECENT_KEY, JSON.stringify(list)); } catch {}
-  window.webkit?.messageHandlers?.cadgang?.postMessage({ cmd: 'recent', list: list.map((r) => r.paths) });   // File › Open Recent
+  mirrorRecent(list);
 }
+// File › Open Recent shows the same list under the same names.
+const mirrorRecent = (list) => window.webkit?.messageHandlers?.cadgang?.postMessage({ cmd: 'recent', list: list.map((r) => r.paths), titles: list.map((r) => recentLabel(r.paths).title) });
 window.cadgangClearRecent = () => { try { localStorage.removeItem(RECENT_KEY); } catch {} };
 const recentMenu = $('#recentMenu');
 function showRecent() {
   const list = recentList();
   recentMenu.replaceChildren(...(list.length ? list.map((r) => {
     const b = Object.assign(document.createElement('button'), { className: 'ghost recent-item', title: r.paths.join('\n') });
-    const name = r.paths.map((p) => p.split('/').pop()).join(' + ');
-    const dir = r.paths[0].split('/').slice(0, -1).join('/').replace(/^\/Users\/[^/]+/, '~');
-    b.append(Object.assign(document.createElement('span'), { textContent: name }), Object.assign(document.createElement('small'), { textContent: dir }));
+    const { what, where } = recentLabel(r.paths);
+    b.append(Object.assign(document.createElement('span'), { textContent: what }), Object.assign(document.createElement('small'), { textContent: where }));
     b.addEventListener('click', () => { recentMenu.hidden = true; window.cadgangOpen(r.paths); });
     return b;
   }) : [Object.assign(document.createElement('div'), { className: 'recent-empty', textContent: 'No recent files yet' })]));
   if (list.length) {
     const clear = Object.assign(document.createElement('button'), { className: 'ghost recent-clear', textContent: 'Clear the list' });
-    clear.addEventListener('click', () => { window.cadgangClearRecent(); window.webkit?.messageHandlers?.cadgang?.postMessage({ cmd: 'recent', list: [] }); showRecent(); });
+    clear.addEventListener('click', () => { window.cadgangClearRecent(); mirrorRecent([]); showRecent(); });
     recentMenu.append(document.createElement('hr'), clear);
   }
 }
@@ -3041,6 +3043,7 @@ let subject = '';   // what is open: the file path(s) from the shell, or the dro
 // has open and follows when that changes. It is never Claude's eyes (no focus, no snapshots);
 // its markups reach the Mac's window through the markup_changed broadcast like any other page's.
 const follow = new URLSearchParams(location.search).has('follow');
+if (!follow) mirrorRecent(recentList());   // a list saved before entries had names gets them at launch
 let following = follow;   // trailing the Mac's focused window; tapping a tab pins the iPad to that file until FOLLOW
 const followTo = (s) => { if (follow && following && s && s !== subject && s.startsWith('/')) window.cadgangOpen(s.split('|'), { keep: true }); };
 // Every page tells the server what it has open, so a follower can list the Mac's windows as tabs.
