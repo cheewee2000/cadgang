@@ -1897,7 +1897,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     const i = 'xyz'.indexOf(section.axis);
     const lo = bbox.min.getComponent(i), hi = bbox.max.getComponent(i);
     const at = lo + (hi - lo) * ($('#sectPos').value / 1000) + dx * sx + dy * sy;
-    $('#sectPos').value = Math.round(THREE.MathUtils.clamp((at - lo) / (hi - lo), 0, 1) * 1000);
+    $('#sectPos').value = Math.round(THREE.MathUtils.clamp((at - lo) / (hi - lo) * 1000, +$('#sectPos').min, +$('#sectPos').max));
     updateSection();
     return;
   }
@@ -2606,9 +2606,12 @@ function sectionAt({ point, normal }) {
   const lo = bbox.min.getComponent(i), hi = bbox.max.getComponent(i), v = ((point.getComponent(i) - lo) / (hi - lo || 1)) * 1000;
   section.flip = normal.getComponent(i) < 0 ? -1 : 1;
   // the slider's next step outside the face: a cut exactly on it would flicker with it
-  $('#sectPos').value = THREE.MathUtils.clamp(section.flip > 0 ? Math.floor(v) + 1 : Math.ceil(v) - 1, 0, 1000);
+  setSectPos(section.flip > 0 ? Math.floor(v + 1e-3) + 1 : Math.ceil(v - 1e-3) - 1);   // a face a rounding short of a step counts as on it
   setSectionAxis('xyz'[i]);
 }
+/** Put the section slider at v. It runs 0…1000 over the model at rest, and further when v is past that: a face on the
+ *  model's own limit, or a part an explode has carried outside. */
+function setSectPos(v) { const el = $('#sectPos'); el.min = Math.min(0, v); el.max = Math.max(1000, v); el.value = v; }
 function callSection(axis) { if (axis && axis !== section.axis) section.flip = axis === 'z' ? 1 : -1; setSectionAxis(axis); }
 for (const b of $('#sectAxis').querySelectorAll('[data-sect]')) b.addEventListener('click', () => callSection(b.dataset.sect));
 $('#sectPos').addEventListener('input', updateSection);
@@ -4196,7 +4199,7 @@ function apply(s) {
   for (const k of ['edges', 'wire', 'grid', 'ruler', 'color']) if (ui[k] !== st[k]) toggle(k, `#${k}Btn`);
   if (ui.ortho !== st.ortho) setOrtho(st.ortho);
   if (st.units && st.units !== ui.units) setUnits(st.units);
-  $('#sectPos').value = st.section.pos; section.flip = st.section.flip; setSectionAxis(st.section.axis);
+  setSectPos(+st.section.pos); section.flip = st.section.flip; setSectionAxis(st.section.axis);
   model.children.forEach((m, i) => { const [axis, pull, , exTo, place] = st.parts?.[i] ?? []; m.userData.axis = axis || undefined; m.userData.pull = pull ?? undefined; m.userData.exTo = exTo ? new THREE.Vector3(...exTo) : undefined; m.userData.place = placeOf(place); });
   if (st.names !== undefined && JSON.stringify(st.names) !== JSON.stringify(namesOf())) applyNames(st.names);   // a state from an older file has no names or joints: leave them be
   if (st.joints !== undefined) setJoints(st.joints);
