@@ -81,6 +81,7 @@ export const TIPS = [
   '{Explode all / none} explodes the whole model or puts it back together. {Explode more} and {Explode less} go in steps.',
   'Exploded, a part you drag takes the parts on it along, and its markups.',
   'In Explode mode, right-click a part for its explode direction: auto, or a face you pick.',
+  'Right-click a face and choose Section here: the cut lands on that face, and a drag on the cut goes on into the part.',
   'Joint types: Revolute, Slider, Screw, Cylindrical, Planar, Ball and Fixed. The menu puts the one the two faces suggest first.',
   'A sliding or turning joint shows its range as a dashed track. Drag the dot at either end to set a limit; double-click the dot to free it.',
   'In Joint mode, ⌘-drag a part to set its joint\'s offset along the axis.',

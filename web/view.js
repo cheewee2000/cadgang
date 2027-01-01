@@ -1922,7 +1922,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     else if (p) selectBodies([p.body], 'set', selected.size === 1 && selected.has(p.body) && subSel !== p.group ? p.group : null);   // a click on the part already selected goes in to the finish under it; again, back out
     else { selectBodies([], 'set'); planes.select(null); }
   }
-  if (e.button === 2 && still) showMenu(e.clientX, e.clientY, partAt(e)?.body);
+  if (e.button === 2 && still) { const at = partAt(e); showMenu(e.clientX, e.clientY, at?.body, at); }
   if (drag?.limit) renderJoints();   // the min/max fields take the dragged limit
   if (drag?.cloth?.on) soft?.release();
   if (drag?.triad?.plane) planes.keep();   // the plane stays where the triad left it
@@ -1963,7 +1963,8 @@ function partAt(e) {
   const h = raycaster.intersectObjects(model.children, true).find((h) => h.object.isMesh && h.object.visible && h.object.parent.visible && (!section.axis || section.plane.distanceToPoint(h.point) > -1e-6));
   if (!h) return null;
   const body = model.children.includes(h.object) ? h.object : h.object.parent;
-  return body.isMesh ? { body, point: h.point, group: (h.object === body && body.userData.groups?.[h.face?.materialIndex]) || null } : null;
+  const normal = h.object === body && h.face ? h.face.normal.clone().transformDirection(body.matrixWorld) : null;   // the way the face looks (a cap has none of the body's)
+  return body.isMesh ? { body, point: h.point, normal, group: (h.object === body && body.userData.groups?.[h.face?.materialIndex]) || null } : null;
 }
 // World units the plane moves per pixel of pointer travel in x and y: one unit
 // along the axis, projected to screen at the grabbed cap point, then inverted.
@@ -2567,6 +2568,17 @@ function updateSection() {
 }
 // Calling up a section (its button or key) starts on the default side: for X and Y that is the side Invert used to give, for Z as before.
 // Invert (I) holds while that axis is up. Saved views and links set their own side through setSectionAxis.
+// SECTION HERE (right-click a face): the cut lands on that face, along the axis the face looks down, keeping what is
+// behind it, so whatever stood in front is gone and a drag on the cut goes on into the part.
+// ponytail: the section is along X, Y or Z only, so a slanted face gets the nearest of the three, through the point clicked.
+function sectionAt({ point, normal }) {
+  const i = [0, 1, 2].reduce((b, j) => (Math.abs(normal.getComponent(j)) > Math.abs(normal.getComponent(b)) ? j : b), 0);
+  const lo = bbox.min.getComponent(i), hi = bbox.max.getComponent(i), v = ((point.getComponent(i) - lo) / (hi - lo || 1)) * 1000;
+  section.flip = normal.getComponent(i) < 0 ? -1 : 1;
+  // the slider's next step outside the face: a cut exactly on it would flicker with it
+  $('#sectPos').value = THREE.MathUtils.clamp(section.flip > 0 ? Math.floor(v) + 1 : Math.ceil(v) - 1, 0, 1000);
+  setSectionAxis('xyz'[i]);
+}
 function callSection(axis) { if (axis && axis !== section.axis) section.flip = axis === 'z' ? 1 : -1; setSectionAxis(axis); }
 for (const b of $('#sectAxis').querySelectorAll('[data-sect]')) b.addEventListener('click', () => callSection(b.dataset.sect));
 $('#sectPos').addEventListener('input', updateSection);
@@ -4132,7 +4144,7 @@ function jointCmds(m) {
     { sep: true },
   ];
 }
-function partCmds(m) {
+function partCmds(m, at) {
   if (!m) return [];
   const v = explodeVec(m), i = ['x', 'y', 'z'].reduce((b, _, j) => (Math.abs(v.getComponent(j)) > Math.abs(v.getComponent(b)) ? j : b), 0);
   const auto = moves(m, v) ? ` (${v.getComponent(i) < 0 ? '−' : '+'}${'XYZ'[i]})` : '';
@@ -4140,6 +4152,7 @@ function partCmds(m) {
   return [
     { head: nameOf(m) },
     { label: 'Rename…', run: () => startRename(m) },
+    ...(at?.normal && bbox && !ui.flat ? [{ label: 'Section here', run: () => sectionAt(at) }] : []),
     ...(window.cadgangServerless ? [] : [{ label: selected.has(m) && selected.size > 1 ? `Send ${selected.size} selected to Bambu Studio` : 'Send to Bambu Studio', run: () => sendToSlicer(selected.has(m) ? [...selected] : [m]) }]),
     ...(ui.mode === 'joint' ? jointCmds(m) : [
     { label: `Explode auto${auto}`, run: () => set(undefined), on: () => !m.userData.axis },
@@ -4204,7 +4217,7 @@ async function sendToSlicer(bodies) {
     say(`sent ${bodies.length} part${bodies.length > 1 ? 's' : ''} to Bambu Studio${bodies.some((m) => !fine?.get(m) && (liveKey !== undefined || CAD_EXT.test(m.userData.file))) ? ' (as meshed for the screen: no print mesh for it)' : ''}`);
   } catch (e) { say(`send to Bambu Studio failed: ${e.message}`, true); }
 }
-function showMenu(x, y, part) { showItems(x, y, [...partCmds(part), ...CMDS.filter((c) => !(ui.mode === 'joint' && /^Explode/.test(c.label)))]); }
+function showMenu(x, y, part, at) { showItems(x, y, [...partCmds(part, at), ...CMDS.filter((c) => !(ui.mode === 'joint' && /^Explode/.test(c.label)))]); }
 function showItems(x, y, items) {
   menu.replaceChildren(...items.map((c) => {
     if (c.sep) return document.createElement('hr');
