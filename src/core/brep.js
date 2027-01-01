@@ -1597,22 +1597,24 @@ export function brepHelix(radius, pitch, height, { center = [0, 0, 0], axis = [0
 /** Offset every face of a solid outward by `distance` (inward when negative). */
 export function brepOffset(shape, distance) {
   if (!distance) throw new GraphError('Offset distance cannot be zero');
+  // what on the part was too small for it is measured and added by the caller (ops.js offsetOf)
+  const nothing = () => new GraphError(`offset by ${distance} mm left nothing: some feature of the part is thinner than ${2 * -distance} mm and collapsed`);
   return attempt('offset', () => {
+    let solid;
     try {
       const out = track(kernel().makeOffset(shape, distance));
       // A body with fillets meeting at a corner comes back as a bare shell, which no boolean accepts
       // ("This shape has not type, it is null"): close it into the solid it bounds.
-      return kernel().iterTopo(out.wrapped, 'solid').next().done ? track(kernel().makeSolid([out])) : out;
+      solid = kernel().iterTopo(out.wrapped, 'solid').next().done ? track(kernel().makeSolid([out])) : out;
     } catch (e) {
       // "SolidFromShell": OCCT 8 hands back a compound of loose faces where OCCT 7 gave a null shape, and makeSolid refuses it
-      if (distance < 0 && /null|not type|SolidFromShell/i.test(String(e?.message))) {
-        throw new GraphError(
-          `offset by ${distance} mm left nothing: some feature of the part is thinner than ${2 * -distance} mm and collapsed — ` +
-          `a fillet with a radius under the wall thickness is the usual one (shell BEFORE filleting, or fillet with radius ≥ wall)`
-        );
-      }
+      if (distance < 0 && /null|not type|SolidFromShell/i.test(String(e?.message))) throw nothing();
       throw e;
     }
+    // In by exactly half the part's thickness the two sides meet, and the kernel calls that done: a solid of no volume.
+    // A shell cut with it came back the solid block, with no error.
+    if (distance < 0 && Math.abs(kernel().measureVolume(solid)) < 1e-9) throw nothing();
+    return solid;
   });
 }
 

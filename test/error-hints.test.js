@@ -50,6 +50,27 @@ test('a shell or an inward offset that leaves nothing says whether the part or i
   assert.throws(() => ops.offset(drilled, -2), /Measured: 4 rounded faces/);
 }));
 
+test('a shell to exactly half the part errors like its neighbours, and blames a fillet only where there is a round', () => inScope(() => {
+  const slab = ops.box(20, 10, 5);
+  // 2.5 mm in from both sides of 5: the kernel handed back an inner solid of no volume, and the shell was the solid block
+  assert.throws(() => ops.shell(slab, null, 2.5), /left nothing.*Measured: the part is 20 × 10 × 5 mm, so 2\.5 mm in from both sides leaves nothing along z — stay under 2\.5 mm/);
+  assert.ok(ops.volume(ops.shell(slab, null, 2.4)) < ops.volume(slab));
+  assert.throws(() => ops.shell(slab, null, 3), (e) => /left nothing/.test(e.message) && !/fillet/.test(e.message), 'a plain box has no fillet to blame');
+  // a round of exactly the wall collapses too: the advice is a radius over the wall, not one equal to it
+  const box = ops.box(40, 30, 20), corners = (r) => ops.fillet(box, q.edges(box).linear().along('z'), r), top = (s) => q.faces(s).atExtreme('+z');
+  assert.throws(() => ops.shell(corners(2), top(corners(2)), 2), /left nothing.*Measured: 4 rounded faces on the part have a radius no larger than 2 mm \(the smallest R2, at .*shell or offset before rounding, or stay under 2 mm/);
+  assert.ok(ops.volume(ops.shell(corners(2.1), top(corners(2.1)), 2)) > 0);
+  // a round that is not measured (a torus) still gets the usual advice, worded for the equal case too
+  const peg = ops.cylinder(10, 20), rim = ops.fillet(peg, q.edges(peg).circular(), 1);
+  assert.throws(() => ops.shell(rim, null, 2), /left nothing.*a fillet with a radius no larger than the wall thickness is the usual one \(shell BEFORE filleting, or fillet with a radius over the wall\)/);
+}));
+
+test('facing() that matched nothing says which way the nearest face does face', () => inScope(() => {
+  const tilted = ops.rotate(ops.box(20, 10, 5), 20, [1, 0, 0]);
+  assert.throws(() => ops.shell(tilted, q.faces(tilted).facing('+z'), 1),
+    /6 of the shape's 6 faces reached \.facing\("\+z"\) \(6 PLANE\) and it kept none: the nearest is 20° off that direction \(the tolerance is 5°\), a PLANE centred at \[0, -1\.7101, 4\.6985\] whose normal is \[0, -0\.342, 0\.9397\]/);
+}));
+
 test('a cut that removes nothing and an intersection of two shapes apart say so in the log, with the boxes', () => inScope(() => {
   const logs = [], { brep } = cellApi({ logs }), body = brep.box(60, 40, 24);
   brep.subtract(body, brep.translate(brep.cylinder(3, 10), [0, 0, 40]));
