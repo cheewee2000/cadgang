@@ -98,9 +98,10 @@ app.use('/api', (err, req, res, next) => {
   res.status(err?.status || 500).json({ error: err?.message || String(err) });
 });
 
-// The OCCT WASM heap only ever grows; near its 2 GB cap every operation fails with malloc errors and
+// The OCCT WASM heap only ever grows; near its cap every operation fails with malloc errors and
 // nothing crashes. Leave on purpose between requests instead; the main server forks a fresh kernel.
-const HEAP_LIMIT = parseInt(process.env.CADGANG_HEAP_LIMIT || String(1.5 * 2 ** 30), 10);
+// The cap is 4 GB since replicad-opencascadejs 1.0 (it was 2 GB, and this limit 1.5): three quarters of it, as before.
+const HEAP_LIMIT = parseInt(process.env.CADGANG_HEAP_LIMIT || String(3 * 2 ** 30), 10);
 setInterval(() => {
   const heap = brepHeapBytes();
   if (heap > HEAP_LIMIT && inflight === 0) {

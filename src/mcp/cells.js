@@ -172,7 +172,7 @@ brep — every operation is a pure function: shape in, new shape out. Nothing is
     centroid(shape) -> [x,y,z]; mass(shape, g/cm³) -> grams;
     distance(a, b) closest approach; length(shape, edgeQuery) total edge length
   importStep(file, {body}) — an exact solid from a STEP file in the project folder (path relative to it): body i in file
-    scoped(fn) — build inside fn (one part: a sheet metal make, a union of many pieces) and keep only what it returns; the kernel's scraps go at once. Big cells need it, the kernel has ~2 GB.
+    scoped(fn) — build inside fn (one part: a sheet metal make, a union of many pieces) and keep only what it returns; the kernel's scraps go at once. Big cells need it, the kernel has ~3 GB.
     order, or every body as one compound. Parsed once per file; then edit it like anything built here (pushPull, split, subtract).
   NOT available (kernel build lacks the binding): delete/replace face, non-uniform scale, surface tools, text.
 

@@ -26,7 +26,7 @@ import { GraphError } from './errors.js';
 import { compileCell as compileOnly, normalizeParams } from './sandbox.js';
 import { importStamp } from './ops.js';
 import { cellApi, dryRunCell, checkCellResult, clearMeasureMemo, clearShapeMemo, childKeys, adoptChildren, keptShape, cellShapes } from './cellapi.js';
-import { trackBrepShape, nameParts, partsOf, setParts, brepHeapBytes, BREP_ROOM_BYTES, beginBrepScope, settleBrep, progress, brepToBuffer, brepFromBuffer } from './brep.js';
+import { trackBrepShape, nameParts, partsOf, setParts, brepHeapBytes, BREP_ROOM_BYTES, beginBrepScope, settleBrep, progress, brepToBuffer, brepFromBuffer, KERNEL_VERSION } from './brep.js';
 
 /** Compile, then dry-run: a program that calls what the API lacks is refused here, before it lands or builds. */
 function compileCell(code, opts) { const compiled = compileOnly(code, opts); dryRunCell(compiled); return compiled; }
@@ -681,10 +681,13 @@ cellShapes.of = (k) => resultCache.get(k)?.shape ?? null;   // a moved copy of t
 // ponytail: the files a cell imports are read off its code, so a name built at run time (importStep(p.file)) is not seen
 // and that cell still answers from its cache when the file changes. Have the run report its imports if that comes up.
 const IMPORTS = /\bimportStep\(\s*(['"`])([^'"`$]+)\1/g;
+// The kernel's version is in every key: another OCCT makes another shape from the same code, numbers its faces its own way
+// and writes a BRep an older one may not read. So nothing kept under a key (a part on disk, its mesh, its measures)
+// outlives the kernel that made it.
 function cellKey(cell, inputKeys) {
   const files = typeof cell.code === 'string' && cell.code.includes('importStep') ? [...cell.code.matchAll(IMPORTS)].map((m) => importStamp(m[2])) : [];
   return crypto.createHash('sha1').update(JSON.stringify([
-    cell.code, cell.kind, cell.params, cell.selections, cell.sketch, inputKeys, ...(files.length ? [files] : []),
+    KERNEL_VERSION, cell.code, cell.kind, cell.params, cell.selections, cell.sketch, inputKeys, ...(files.length ? [files] : []),
   ])).digest('base64');
 }
 
@@ -789,7 +792,7 @@ export function evaluateCells(doc, targetId = doc.terminal, opts = {}) {
 /**
  * The same, letting the kernel collect between cells. A cell's build leaves hundreds of MB of
  * replicad intermediates that only a garbage-collection turn frees, and a synchronous evaluation
- * never gets one: the OCCT heap (2 GB cap, never shrinks) then holds every cell's garbage at once,
+ * never gets one: the OCCT heap (a 2 GB cap then, 4 GB since OCCT 8; it never shrinks) then holds every cell's garbage at once,
  * and a 19-cell document peaks at 1.7 GB, over the kernel's restart line, on every cold build.
  */
 export async function evaluateCellsSettled(doc, targetId = doc.terminal, opts = {}) {
@@ -884,7 +887,7 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
     }
     if (cachedOnly) return null;
     // Each cell builds in its own scope: its result moves out to the caller's, its scraps go at once.
-    // A cell's intermediates run to hundreds of MB, and the OCCT heap caps at 2 GB — summed over a
+    // A cell's intermediates run to hundreds of MB, and the OCCT heap capped at 2 GB (4 GB since OCCT 8) — summed over a
     // document they fill it in one evaluation, and the kernel restarts, cold, every request.
     const cellScope = beginBrepScope(), unmeasured = quick ? { skipped: false } : null;
     try {

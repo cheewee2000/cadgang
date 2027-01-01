@@ -397,9 +397,13 @@ export function shell(shape, query, thickness) {
   return attempt('shell', () => {
     const s = borrow(shape, 'shape');
     try {
-      if (query == null) return track(s.shell(thickness));
-      const { finder } = finderFor(query, s, 'shell');
-      return track(s.shell(thickness, finder));
+      const out = track(query == null ? s.shell(thickness) : s.shell(thickness, finderFor(query, s, 'shell').finder));
+      // OCCT 8 calls a shell it could not build done and hands the body back as it was (OCCT 7 threw "command not done")
+      const k = kernelOf(), same = (a, b) => Math.abs(a - b) <= 1e-9 * Math.abs(b);
+      if (same(k.measureVolume(out), k.measureVolume(s)) && same(k.measureArea(out), k.measureArea(s))) {
+        throw new GraphError('shell failed: the kernel could not hollow this and gave the body back as it was — the wall is probably thicker than the part, or a face cannot be offset');
+      }
+      return out;
     } catch (e) {
       let original = e;
       try { attempt('shell', () => { throw e; }); } catch (g) { original = g; }
