@@ -595,7 +595,7 @@ export function cellsRouter(doc, rootDir, { project = {} } = {}) {
   r.get('/topology', async (req, res) => {
     try {
       await withShape(req, ({ shape, target }) => {
-        const t = topology(shape);
+        const t = topology(shape, { body: req.query.body, only: req.query.only, name: target });   // ?body= one body's, ?only=faces|edges|holes one list
         res.json({ cell: target, revision: doc.revision, ...t, measures: measuresOf(shape) });
       });
     } catch (e) { fail(res, e); }

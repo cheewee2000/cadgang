@@ -1731,6 +1731,21 @@ function namedSolids(shape, name) {
   return solids.map((solid, i) => ({ solid, name: names[i] }));
 }
 
+/**
+ * Which faces and edges each body holds, [{ name, faces: [first, last], edges: [first, last] }] in the numbers
+ * topology() gives them: the explorer walks a compound solid by solid, so a body's are one run. Null for a single
+ * body, and when the runs do not add up to `faces` and `edges` (the shape's own counts): bodies sharing a face or an
+ * edge, or a loose sheet among them, are not numbered body by body.
+ */
+export function bodySpans(shape, faces, edges, name = 'body') {
+  const solids = namedSolids(shape, name);
+  if (solids.length < 2) return null;
+  const count = (s, kind) => { let n = 0; for (const _ of kernel().iterTopo(s, kind)) n++; return n; };
+  let f = 0, e = 0;
+  const spans = solids.map(({ solid, name: n }) => ({ name: n, faces: [f, (f += count(solid, 'face')) - 1], edges: [e, (e += count(solid, 'edge')) - 1] }));
+  return f === faces && e === edges ? spans : null;
+}
+
 function namedStep(shape, name) {
   const file = `/export-${Date.now()}-${Math.random().toString(36).slice(2)}.step`;
   const str = (s) => new OC.TCollection_ExtendedString(s, true);
