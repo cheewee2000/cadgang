@@ -28,16 +28,16 @@ export function createCompare({ THREE, scene, model, panel, rot, orbit, edgeMate
 
   /** A mesh's numbers as the core reads them, in the file's own frame (the page keeps a turned model's geometry turned). */
   const back = () => (Math.abs(rot.w) > 1 - 1e-9 ? null : new THREE.Matrix4().makeRotationFromQuaternion(rot.clone().invert()));
-  const plain = (at, M) => {
+  const plain = (at, M, dir = false) => {   // dir: normals, which turn but do not travel
     if (!at) return null;
     const flat = at.array instanceof Float32Array && !at.isInterleavedBufferAttribute && !at.normalized && at.itemSize === 3;
     if (flat && !M) return at.array;
     const out = new Float32Array(at.count * 3), v = new THREE.Vector3();
-    for (let i = 0; i < at.count; i++) { v.fromBufferAttribute(at, i); if (M) v.applyMatrix4(M); v.toArray(out, i * 3); }
+    for (let i = 0; i < at.count; i++) { v.fromBufferAttribute(at, i); if (M) dir ? v.transformDirection(M) : v.applyMatrix4(M); v.toArray(out, i * 3); }
     return out;
   };
   // normals only from a B-rep import, where they are the surface's own: a mesh file's are made up from its facets
-  const body = (name, path, geo, cad, faces, M) => ({ name, path, positions: plain(geo.getAttribute('position'), M), indices: geo.index?.array ?? null, normals: cad ? plain(geo.getAttribute('normal'), M) : null, faces: faces?.length || null });
+  const body = (name, path, geo, cad, faces, M) => ({ name, path, positions: plain(geo.getAttribute('position'), M), indices: geo.index?.array ?? null, normals: cad ? plain(geo.getAttribute('normal'), M, true) : null, faces: faces?.length || null });
 
   function clear() {
     if (!on?.group) return;
@@ -54,7 +54,9 @@ export function createCompare({ THREE, scene, model, panel, rot, orbit, edgeMate
     if (on !== now) return;   // left while the module came
     const mine = model.children.filter((m) => m.isMesh), M = back();
     // a body named for its file (an STL) has no name of its own: bracket_v2.stl is not bracket_v1.stl renamed
-    const a = mine.map((m) => body(m.userData.name === m.userData.file ? '' : m.userData.name, m.userData.path, m.geometry, !!m.userData.faces, m.userData.faces, M));
+    // a repeated part is drawn from the first one's geometry (view.js homed): its own numbers are those, carried to where it sits
+    const at = (m) => (m.userData.home ? (M ? M.clone().multiply(m.userData.home) : m.userData.home) : M);
+    const a = mine.map((m) => body(m.userData.name === m.userData.file ? '' : m.userData.name, m.userData.path, m.geometry, !!m.userData.faces, m.userData.faces, at(m)));
     const b = on.theirs.map((p) => body(p.name, p.path, p.geo, p.cad, p.faces, null));
     const result = on.flip ? compareBodies(a, b) : compareBodies(b, a), my = on.flip ? 'old' : 'new', their = on.flip ? 'new' : 'old';
     clear();
