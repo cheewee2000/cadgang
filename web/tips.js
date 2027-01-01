@@ -90,6 +90,7 @@ export const TIPS = [
   // files and the app
   '{Send selected to Bambu Studio} sends the selected parts to Bambu Studio, placed as they sit now.',
   '{Save project as…} saves the project under a new name.',
+  'Copy parts list, in the right-click menu, copies a bill of materials: each part with its count, material, finish and weight. Paste it into a spreadsheet.',
   '{Redo} brings back what {Undo} took away.',
   'A file opened from disk reloads by itself when it changes: export again from your CAD and the view stays where it was.',
   'Recent, in the header, lists the files you opened lately.',

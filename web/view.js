@@ -39,6 +39,7 @@ import { createPlanes } from './planes.js';
 import { turnAbout as turnOrbit, yawPitchOf, offsetOf } from './orbitmath.js';
 import { createSoftGrab } from './softgrab.js';
 import { TIPS, pickTip } from './tips.js';
+import { partsList, partsTsv } from './bom.js';
 import { recentLabel } from './recent.js';
 
 const $ = (s) => document.querySelector(s);
@@ -974,6 +975,25 @@ function finishFacts(m, src = m.userData) {
   const named = /\(([^()]+)\)\s*$/.exec(fileName)?.[1];   // Fusion: "Plastic - Matte (White)"
   return { name: fileName, finish: finishWord(fileName, rough, metal), color: rgb, colorText: (!tint && named && !/\d/.test(named)) ? named : colorName(rgb) || 'Colour' };
 }
+/** A body's finish as its row says it: its faces' when they differ ("3 finishes"), the one chosen for it, the one its name gives. */
+function rowFinish(m) {
+  const groups = m.userData.groups?.filter((g) => g.name) ?? [];
+  const f = groups.length > 1 ? { ...finishFacts(m, groups[0]), finish: `${groups.length} finishes` } : finishFacts(m, groups[0] ?? m.userData);
+  if (m.userData.finish) f.finish = FINISHES[m.userData.finish].label;
+  else if (nameFinish(m.userData.name)) f.finish = FINISHES[nameFinish(m.userData.name).key].label;
+  return f;
+}
+/** The parts list (a bill of materials) of the selection, or of what is shown, on the clipboard. */
+function copyPartsList() {
+  const ms = (selected.size ? sel() : model.children).filter((m) => m.visible && !m.isLine);
+  if (!ms.length) return say('nothing shown to list', true);
+  const rows = partsList(ms.map((m) => {
+    const name = labelOf(m), f = rowFinish(m);
+    return { name, part: m.userData.label || stem(m.userData.name.replace(/_part$/, '')), material: MATERIALS[materialOf(m)]?.label ?? materialOf(m), finish: f.finish, color: f.colorText, grams: gramsOf([m]) };
+  }));
+  copyText(partsTsv(rows));
+  say(`parts list copied: ${rows.length} ${rows.length === 1 ? 'line' : 'lines'} for ${ms.length} ${ms.length === 1 ? 'body' : 'bodies'}. Paste it into a spreadsheet`);
+}
 const hexOfRGB = (rgb) => `#${new THREE.Color().setRGB(...rgb, THREE.SRGBColorSpace).getHexString(THREE.SRGBColorSpace)}`;
 /**
  * The colour menu a swatch opens: the colours the model already uses (each body's, as its row shows it), then
@@ -1081,10 +1101,7 @@ function paintFinishes() {
     const guess = !picked && !m.userData.material && !(m.userData.groups ?? []).some((g) => g.name);
     sel.classList.toggle('guess', guess);
     sel.title = guess ? 'A guess from its name (the file names no material): click to choose one' : picked ? 'Your choice: click to change it' : `The file says ${m.userData.material || 'its finishes'}: click to choose another`;
-    const groups = m.userData.groups?.filter((g) => g.name) ?? [];
-    const f = groups.length > 1 ? { ...finishFacts(m, groups[0]), finish: `${groups.length} finishes` } : finishFacts(m, groups[0] ?? m.userData);
-    if (m.userData.finish) f.finish = FINISHES[m.userData.finish].label;
-    else if (nameFinish(m.userData.name)) f.finish = FINISHES[nameFinish(m.userData.name).key].label;
+    const f = rowFinish(m);
     const bits = el.querySelector('.bits');
     if (bits.contains(document.activeElement)) continue;   // a list or picker open in it: leave it be
     bits.replaceChildren(finishBits(f, m));
@@ -3965,6 +3982,7 @@ const CMDS = [
   { key: 'o', meta: true, label: 'Open…', btn: '#openBtn', run: () => $('#fileInput').click() },
   { key: 's', meta: true, label: 'Save project…', btn: '#saveBtn', run: () => saveProject() },
   { key: 's', meta: true, shift: true, label: 'Save project as…', run: () => saveProject(true) },
+  { label: 'Copy parts list', run: copyPartsList },
   ...(window.cadgangServerless ? [] : [{ key: 'p', meta: true, label: 'Send selected to Bambu Studio', run: () => selected.size ? sendToSlicer([...selected]) : say('select the parts to send to Bambu Studio first', true) }]),
   { key: 'z', meta: true, label: 'Undo', run: undo },
   { key: 'z', meta: true, shift: true, label: 'Redo', run: redo },
