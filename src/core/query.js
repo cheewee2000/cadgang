@@ -421,6 +421,11 @@ export class Query {
       kind: 'filter',
       label: `${label}(${value})`,
       fn: (e) => e.d[field] != null && measureMatches(e.d[field], value, tolerance),
+      miss: (list) => {
+        const have = [...new Set(list.map((e) => e.d[field]).filter((v) => v != null))].sort((a, b) => a - b);
+        const k = label === 'ofDiameter' ? 2 : 1;
+        return have.length ? `the ${{ ofLength: 'lengths', ofArea: 'areas', ofRadius: 'radii', ofDiameter: 'diameters' }[label]} there are ${have.slice(0, 8).map((v) => r4(v * k)).join(', ')}${have.length > 8 ? ', …' : ''}` : `none of them has a ${field}`;
+      },
     });
   }
 
@@ -449,6 +454,11 @@ export class Query {
       fn: (e) => {
         const c = e.d.center;
         return Math.hypot(c[0] - point[0], c[1] - point[1], c[2] - point[2]) <= distance;
+      },
+      miss: (list) => {
+        const far = (e) => Math.hypot(...e.d.center.map((c, k) => c - point[k]));
+        const best = list.reduce((a, b) => (far(b) < far(a) ? b : a));
+        return `the nearest is ${r4(far(best))} mm from that point, a ${best.d.kind} centred at [${best.d.center.join(', ')}]`;
       },
     });
   }
@@ -629,12 +639,36 @@ export class Query {
     return this._resolve().length;
   }
 
+  /**
+   * Why this query matched nothing on `shape`, for the error that says so: the step that dropped the last
+   * candidates, what those were, and for a place or a size how far off the nearest one was. Runs the chain
+   * again a step at a time, so it is only called once a match has come back empty.
+   */
+  whyEmpty(shape = this.shape) {
+    try {
+      const all = enumerate(shape, this.type);
+      if (!all.length) return ` The shape has no ${this.type}s at all.`;
+      let list = all;
+      for (const step of this.steps) {
+        const next = step.kind === 'filter' ? list.filter(step.fn) : step.fn(list, all);
+        if (!next.length) {
+          const kinds = new Map();
+          for (const e of list) kinds.set(e.d.kind, (kinds.get(e.d.kind) ?? 0) + 1);
+          const had = `${list.length} of the shape's ${all.length} ${this.type}s reached .${step.label} (${[...kinds].map(([k, n]) => `${n} ${k}`).join(', ')}) and it kept none`;
+          return ` ${had}${step.miss ? `: ${step.miss(list)}.` : list.length <= 6 ? summarize(list.map((e) => e.d), 'They are') : '.'}`;
+        }
+        list = next;
+      }
+    } catch { /* a step that throws has its own error; the message stands as it was */ }
+    return '';
+  }
+
   /** The single match, or an error naming what was found instead. */
   one() {
     const found = this.all();
     if (found.length !== 1) {
       throw new GraphError(
-        `${this.expression} matched ${found.length} ${this.type}s, expected exactly 1${summarize(found)}`
+        `${this.expression} matched ${found.length} ${this.type}s, expected exactly 1${found.length ? summarize(found) : `.${this.whyEmpty()}`}`
       );
     }
     return found[0];
@@ -652,7 +686,7 @@ export class Query {
     const found = this.all();
     if (found.length !== n) {
       throw new GraphError(
-        `${this.expression} matched ${found.length} ${this.type}s, expected ${n}${summarize(found)}`
+        `${this.expression} matched ${found.length} ${this.type}s, expected ${n}${found.length ? summarize(found) : `.${this.whyEmpty()}`}`
       );
     }
     return this;
@@ -666,7 +700,7 @@ export class Query {
 }
 
 /** Compact "what did I actually find" tail for error messages. */
-function summarize(found) {
+function summarize(found, lead = 'Found') {
   if (!found.length) return '';
   const shown = found.slice(0, 6).map((d) => {
     const measure = d.type === 'edge' ? `len ${d.length}` : `area ${d.area}`;
@@ -675,7 +709,7 @@ function summarize(found) {
   const tail = found.length > shown.length ? `, …${found.length - shown.length} more` : '';
   const seams = found.filter((d) => d.seam).length;
   const hint = seams ? ` — ${seams} of these ${seams === 1 ? 'is the seam' : 'are seams'} of a round face (a hole's wall closing on itself), not a real edge: add .noSeams()` : '';
-  return `. Found: ${shown.join('; ')}${tail}${hint}`;
+  return `. ${lead}: ${shown.join('; ')}${tail}${hint}`;
 }
 
 // ------------------------------------------------------------------- anchors

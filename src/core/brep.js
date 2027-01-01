@@ -1598,7 +1598,8 @@ export function brepOffset(shape, distance) {
       // ("This shape has not type, it is null"): close it into the solid it bounds.
       return kernel().iterTopo(out.wrapped, 'solid').next().done ? track(kernel().makeSolid([out])) : out;
     } catch (e) {
-      if (distance < 0 && /null|not type/i.test(String(e?.message))) {
+      // "SolidFromShell": OCCT 8 hands back a compound of loose faces where OCCT 7 gave a null shape, and makeSolid refuses it
+      if (distance < 0 && /null|not type|SolidFromShell/i.test(String(e?.message))) {
         throw new GraphError(
           `offset by ${distance} mm left nothing: some feature of the part is thinner than ${2 * -distance} mm and collapsed — ` +
           `a fillet with a radius under the wall thickness is the usual one (shell BEFORE filleting, or fillet with radius ≥ wall)`

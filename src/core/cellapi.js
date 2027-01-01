@@ -18,7 +18,7 @@ import path from 'node:path';
 import * as THREE from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import * as ops from './ops.js';
-import { turnedBounds, brepSurfacesMeet, brepHasSolid, tessellate, compoundParts, movedMesh, trackBrepShape, brepHeapBytes } from './brep.js';
+import { turnedBounds, looseBounds, brepSurfacesMeet, brepHasSolid, tessellate, compoundParts, movedMesh, trackBrepShape, brepHeapBytes } from './brep.js';
 import { q as queryRoot, topology, Query } from './query.js';
 import { Sketch } from './sketch.js';
 import * as checks from './checks.js';
@@ -473,10 +473,31 @@ const assert = assertions([]);
 /**
  * A union or a cut that comes back with no solid says so in the cell's log. Nothing throws, since a cut that
  * removes everything can be meant, but a part that silently vanished from an assembly was found only by counting bodies.
+ * So does a cut that removed nothing and an intersection of two shapes that are apart, and the operands' boxes say
+ * which it was. A cut that left a solid is the one case read when nothing has failed: its operands' loose boxes,
+ * which the kernel keeps by the shape's key, so a part a cell already used costs a lookup.
+ * ponytail: boxes only. A tool inside the base's box yet clear of the solid (in a cavity, beside an L) is not seen.
  */
 const notedBoolean = (logs, op) => (...args) => {
   const r = brep[op](...args);
-  if (r?.wrapped && !brepHasSolid(r)) logs.push({ level: 'warn', text: `${op}() left no solid: ${op === 'subtract' ? 'the tools remove the whole base, or the kernel gave up without an error' : 'the kernel gave up without an error'}. Check the shapes going in; combining them in two calls can help.` });
+  if (!r?.wrapped) return r;
+  const empty = !brepHasSolid(r);
+  let measured = '', missed = false;
+  if (empty || op === 'subtract') {
+    try {
+      const [base, ...tools] = args.flat().filter(Boolean).map(looseBounds);
+      const n = (v) => +v.toFixed(2), show = (b) => `[${b.min.map(n).join(', ')}] to [${b.max.map(n).join(', ')}]`;
+      const apart = (t) => [0, 1, 2].map((k) => Math.max(base.min[k] - t.max[k], t.min[k] - base.max[k]));   // per axis, over 0 when the boxes are clear of each other
+      const gap = (t) => Math.max(...apart(t)), near = tools.reduce((a, b) => ((gap(b) < gap(a)) === (op === 'subtract') ? b : a));   // a cut misses when its nearest tool does, an intersection is empty when its furthest is clear
+      const clear = `${tools.length === 1 ? 'the tool\'s box' : op === 'subtract' ? `none of the ${tools.length} tools reaches the base: the nearest one's box` : 'one tool\'s box'} ${show(near)} is ${n(gap(near))} mm clear of the base's ${show(base)} along ${'xyz'[apart(near).indexOf(gap(near))]}`;
+      const inside = tools.find((t) => [0, 1, 2].every((k) => t.min[k] <= base.min[k] && t.max[k] >= base.max[k]));
+      if (op === 'subtract' && !empty) missed = gap(near) > 1e-6 && clear;
+      else if (op === 'intersect' && gap(near) > 1e-6) measured = ` Measured: ${clear}.`;
+      else if (op === 'subtract' && inside) measured = ` Measured: the base's box ${show(base)} lies inside the tool's ${show(inside)}.`;
+    } catch { /* the message stands as it was */ }
+  }
+  if (empty) logs.push({ level: 'warn', text: `${op}() left no solid: ${op === 'subtract' ? 'the tools remove the whole base, or the kernel gave up without an error' : op === 'intersect' ? 'the shapes share no volume' : 'the kernel gave up without an error'}. Check the shapes going in${op === 'intersect' ? '' : '; combining them in two calls can help'}.${measured}` });
+  else if (missed) logs.push({ level: 'warn', text: `subtract() removed nothing: ${missed}. Move the tool into the base, or drop the cut.` });
   return r;
 };
 /**
@@ -492,7 +513,7 @@ export function cellApi({
 }) {
   // A quick run is for the picture: a clash volume is not measured (0, and `quick.skipped` says the result is not
   // the checked one). ponytail: only brep.interference, where the time is; the assert namespace still measures.
-  const own = { ...(logs && { fillet: notedFillet(logs), subtract: notedBoolean(logs, 'subtract'), union: notedBoolean(logs, 'union') }), ...(quick && { interference: () => { quick.skipped = true; return 0; } }) };
+  const own = { ...(logs && { fillet: notedFillet(logs), subtract: notedBoolean(logs, 'subtract'), union: notedBoolean(logs, 'union'), intersect: notedBoolean(logs, 'intersect') }), ...(quick && { interference: () => { quick.skipped = true; return 0; } }) };
   return Object.freeze({
     p: Object.freeze({ ...params }),
     brep: Object.keys(own).length ? Object.freeze({ ...brep, ...own }) : brep,
