@@ -827,6 +827,7 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
   let previous = null;
   let previousKey = null;
   let lastGood = null;
+  let broke = [];   // the modelling cells that did not build since the last one that did
 
   for (const cell of order) {
     const index = doc.indexOf(cell.id);
@@ -837,11 +838,20 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
     // sheet metal flats (sm parts' DXF) ride along for the DXF export, kept out of the JSON report
     Object.defineProperty(entry, 'flats', { value: [], enumerable: false });
     report.push(entry);
+    const modelling = cell.kind !== CELL_KIND.assert;
+    // A cell that names no cell reads the last one that BUILT as `input`. With a broken cell between them that is a
+    // stand-in, and the part made on it looks right and is not: the cell says so, like one short a named ref below.
+    // Said afresh each run and kept out of the cache: delete the broken cell and the same input is the real one.
+    // ponytail: "reads input" is the word twice in its code (once taken from the arguments, once used), so a cell that
+    // only lists it is not warned and one that writes api.input once is missed; a getter on the api if that matters.
+    const standIn = !cell.refs?.length && broke.length && lastGood && (cell.code || '').split(/\binput\b/).length > 2 && { level: 'warn',
+      text: `${broke.map((id) => `'${id}'`).join(', ')} above this cell did not build, so its input is '${lastGood}', the last cell that did: what this cell made is built on that one. Fix ${broke.map((id) => `'${id}'`).join(', ')} first, or name the cell it should read in refs.` };
 
     if (cell.code == null) {
       entry.status = 'error';
       entry.error = `Cell '${cell.id}' has a prompt but no compiled program yet`;
       if (stopOnError) throw new GraphError(entry.error.includes(`'${cell.id}'`) ? entry.error : `Cell '${cell.id}': ${entry.error}`);
+      if (modelling) broke.push(cell.id);
       continue;
     }
     if (hasUnresolvedSelections(cell)) {
@@ -851,6 +861,7 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
         .map(([n, s]) => `${n} (${s.type})`);
       entry.error = `Cell '${cell.id}' is waiting for a pick: ${names.join(', ')}`;
       if (stopOnError) throw new GraphError(entry.error.includes(`'${cell.id}'`) ? entry.error : `Cell '${cell.id}': ${entry.error}`);
+      if (modelling) broke.push(cell.id);
       continue;
     }
 
@@ -876,6 +887,7 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
       resultCache.delete(unchecked ? key + '|q' : key); // re-insert: Map order is the LRU order
       resultCache.set(unchecked ? key + '|q' : key, hit);
       entry.logs = hit.logs.map((l) => ({ ...l }));
+      if (standIn) entry.logs.push(standIn);
       entry.checks.push(...hit.checks.map((c) => ({ ...c })));
       entry.flats.push(...(hit.flats || []).map((f) => ({ ...f })));
       entry.cached = true;
@@ -888,7 +900,7 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
       keys.set(cell.id, key);
       previous = results.get(cell.id);
       previousKey = key;
-      lastGood = cell.id;
+      lastGood = cell.id; broke = [];
       entry.ms = Date.now() - started;
       continue;
     }
@@ -926,11 +938,12 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
         results.get(cell.id).__key = key;
         previous = results.get(cell.id);
         previousKey = key;
-        lastGood = cell.id;
+        lastGood = cell.id; broke = [];
         if (trial) { /* kept nowhere */ }
         else if (unmeasured?.skipped) { cacheResult(key + '|q', previous, entry.logs, entry.checks, entry.flats, cell.id, null); resultCache.get(key + '|q').shape.__key = key; }   // the same part to the mesh and measure memos
         else cacheResult(key, previous, entry.logs, entry.checks, entry.flats, cell.id, dir);
       }
+      if (standIn) entry.logs = [...entry.logs, standIn];   // a new list: the cached one stays without it
     } catch (err) {
       // A lost pick is not a bug in the code — it is a question only the human
       // can answer, so it reports as awaiting_pick and the UI offers a re-pick
@@ -944,7 +957,7 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
       // happens where it has teeth: at export.
       if (asserting) {
         results.set(cell.id, input);
-      } else if (stopOnError) {
+      } else if (broke.push(cell.id) && stopOnError) {
         const msg = String(err.message || err);
         throw new GraphError(msg.includes(`'${cell.id}'`) ? msg : `Cell '${cell.id}': ${msg}`);
       }

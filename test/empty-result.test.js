@@ -74,3 +74,22 @@ test('a cell that ran without a ref that did not build says which part is missin
   assert.deepEqual(fixed.cells.find((c) => c.id === 'assembly').logs, []);
   assert.equal(fixed.measures.bodies, 3);
 });
+
+test('a cell that reads input under a broken cell says which cell stood in, until the broken one builds or goes', async () => {
+  clearCellCache();
+  for (const c of [...doc.cells].reverse()) await api(`/${c.id}`, 'DELETE');   // the cells the tests above left
+  await api('/', 'POST', { id: 'base_block', code: 'export default ({ brep }) => brep.box(40, 30, 10);' });
+  await api('/', 'POST', { id: 'tall_post', code: 'export default () => { throw new Error("broken on purpose"); };' });
+  await api('/', 'POST', { id: 'drilled', code: 'export default ({ brep, input }) => brep.hole(input, [0, 0, 20], 4);' });
+  // a part of its own that only lists input in its arguments is built on nothing, and is not warned
+  await api('/', 'POST', { id: 'loose_pin', code: 'export default ({ brep, input }) => brep.cylinder(1, 5);' });
+  const logsOf = async (id) => (await api('/evaluate?stopOnError=0')).data.cells.find((c) => c.id === id).logs;
+  const warn = [{ level: 'warn', text: "'tall_post' above this cell did not build, so its input is 'base_block', the last cell that did: what this cell made is built on that one. Fix 'tall_post' first, or name the cell it should read in refs." }];
+  for (const pass of ['built', 'from the cache']) {
+    assert.deepEqual(await logsOf('drilled'), warn, pass);   // the hole is in the block, and the answer says so
+    assert.deepEqual(await logsOf('loose_pin'), [], pass);
+  }
+  // the broken cell deleted: the block IS the input now, the same build from the same cache, and nothing to warn of
+  await api('/tall_post', 'DELETE');
+  assert.deepEqual(await logsOf('drilled'), []);
+});
