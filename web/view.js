@@ -3640,7 +3640,7 @@ function interactionBudget() {
   const light = budget.frame(performance.now(), moving) && ui.budget && !rt.on;
   if (light === budget.light) return;
   budget.light = light;
-  edges.visible = (ui.edges && !light) || ui.wire;
+  edges.visible = model.visible && ((ui.edges && !light) || ui.wire);   // COMPARE hides the model, and its edges with it
   renderer.setPixelRatio(light ? 1 : Math.min(window.devicePixelRatio, 2));
 }
 function setBudget(on, keep = true) {
