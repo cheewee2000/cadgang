@@ -106,6 +106,8 @@ Each layer is a **profile** (the default: a part's outside with the bit outside 
 
 Open the **Cells** page while Claude Code builds. The page automatically follows the project folder of the Claude session currently using the CADgang MCP tools, then refreshes after every committed cell change. Claude is instructed to build one reviewable feature or part per cell and evaluate/render it before continuing, so the model appears progressively instead of only after export. The project name in the Cells header shows which session document is on screen.
 
+Every cell edit Claude makes (`cadgang_cells_add`, `_update`, `_compile`, `_delete`) answers with a **delta**: one line per body of the output that changed (volume and box, a move, added, removed) and a count of the ones that did not, with the bodies the edit was not meant to touch under `alsoChanged` (anything but the edited cell's own bodies, or the names passed in `expect`), so a hole that went through the wrong part is seen in that answer and not after a render. The matching is `cadgang_compare`'s (`src/core/compare.js`, `src/core/delta.js`); over HTTP it is `POST /api/cells/baseline`, the edit, then `GET /api/cells/evaluate?delta=1`. The idea is build123d-mcp's (deltas after each edit).
+
 A cell is dry-run before it builds: the program runs once against stand-ins, so a call to something the API does not have (`brep.filet`) is refused with its line and the names that namespace does have, before any geometry is made. A cell that throws now says which of its lines it was on.
 
 ## Claude Code mod: notes without typing

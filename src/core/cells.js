@@ -806,7 +806,9 @@ export async function evaluateCellsSettled(doc, targetId = doc.terminal, opts = 
 // modelling cell's own clash measures answer 0; a cell that asked for one is kept apart (key + '|q') so the
 // checked run still happens, and a cell that asked for none is simply the result.
 // ponytail: a cell that shapes its part by a clash volume draws wrong until the checked run lands.
-function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.checks !== false, quick = false } = {}) {
+// cachedOnly: read, never build. One modelling cell that is not in the cache (memory or disk) and the answer is null:
+// the "before" of an edit's delta (server/cells.js) is worth a lookup, not a second build of the old model.
+function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.checks !== false, quick = false, cachedOnly = false } = {}) {
   if (!targetId) throw new GraphError('Document has no cells to evaluate');
   const order = evaluationOrder(doc, targetId);
   const results = new Map();
@@ -880,6 +882,7 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
       entry.ms = Date.now() - started;
       continue;
     }
+    if (cachedOnly) return null;
     // Each cell builds in its own scope: its result moves out to the caller's, its scraps go at once.
     // A cell's intermediates run to hundreds of MB, and the OCCT heap caps at 2 GB — summed over a
     // document they fill it in one evaluation, and the kernel restarts, cold, every request.
