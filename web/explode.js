@@ -64,9 +64,16 @@ export function cylinders(m) {
 
 const AXIAL = new Set(['screw', 'slider', 'cylindrical']);
 
-export function explodeOffsets(bodies, centre, hints = new Map()) {
-  const ray = new THREE.Raycaster();
-  const info = bodies.map((m) => {
+export function explodeOffsets(bodies, centre, hints) { for (const _ of explodeSteps(bodies, centre, hints)); }
+
+/** The same solve a step at a time: a body's fits, its tree, its rule, its way out in a round. A page runs a few
+ *  milliseconds of it a frame and stays live while a big assembly is worked out. The bodies are written only by the last step. */
+export function* explodeSteps(bodies, centre, hints = new Map()) {
+  const pick = function* (list, keep) { const out = []; for (const P of list) { if (keep(P)) out.push(P); yield; } return out; };   // list.filter(keep), a step a part
+  const ray = new THREE.Raycaster(), ix = new Map(bodies.map((m, i) => [m, i]));   // a body's place in the list: looked up in every loop below
+  const info = [];
+  for (const m of bodies) {
+    yield;
     m.geometry.computeBoundingBox();
     const b = restBox(m);
     const half = b.getSize(new THREE.Vector3()).multiplyScalar(0.5);
@@ -82,8 +89,8 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
       const n = tri.getNormal(new THREE.Vector3()); if (!n.lengthSq()) continue;
       pts.push({ p: tri.getMidpoint(new THREE.Vector3()), n });
     }
-    return { c: b.getCenter(new THREE.Vector3()), half, r: half.length(), cyl: cylinders(m), pts };
-  });
+    info.push({ c: b.getCenter(new THREE.Vector3()), half, r: half.length(), cyl: cylinders(m), pts });
+  }
   // Rays test front faces only, whatever material the viewer draws the bodies with (double-sided
   // shading would make every wall hit from both sides): probe meshes over the same geometry.
   // A BVH per body (indirect: the index, and so the B-rep face ranges, stay as they are). Without one every ray
@@ -91,9 +98,9 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
   // Built fresh each solve: a turn of the model rewrites the geometry, and a kept tree would answer for the old pose.
   // (The viewer keeps one per body for its own rays and drops it on a turn, so one that is there is current.)
   const made = bodies.filter((m) => !m.geometry.boundsTree);
-  for (const m of made) m.geometry.boundsTree ??= new MeshBVH(m.geometry, { indirect: true });   // once for the repeated parts that share it
+  for (const m of made) { m.geometry.boundsTree ??= new MeshBVH(m.geometry, { indirect: true }); yield; }   // once for the repeated parts that share it
   // A repeated part's probe stands where the part does: the rays, and the points they hit, are in the model's frame either way.
-  const probeOf = (m, mat) => { const p = Object.assign(new THREE.Mesh(m.geometry, mat), { raycast: acceleratedRaycast }), H = m.userData.home; if (H) { p.matrixAutoUpdate = false; p.matrix.copy(H); p.matrixWorld.copy(H); } return p; };
+  const probeOf = (m, mat) => { const p = Object.assign(new THREE.Mesh(m.geometry, mat), { raycast: acceleratedRaycast, body: m }), H = m.userData.home; if (H) { p.matrixAutoUpdate = false; p.matrix.copy(H); p.matrixWorld.copy(H); } return p; };
   const probe = bodies.map((m) => probeOf(m));
   const extOf = (half, v) => Math.abs(v.x) * half.x + Math.abs(v.y) * half.y + Math.abs(v.z) * half.z;   // half-extent along unit v
   // Probe body i's travel along d: a ray from each of its sampled surface points, front faces only, the
@@ -121,7 +128,7 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
     d = d.clone().normalize();
     const { c, r, pts } = info[i], eps = 1e-3 * r;
     // 2.2 million rays on a 168-body assembly, most of them at bodies the part could never reach: those are not cast
-    const meshes = []; for (const b of among) { const j = bodies.indexOf(b); if (!outOfReach(i, j, d, 4 * eps)) meshes.push(probe[j]); }
+    const meshes = []; for (const b of among) { const j = ix.get(b); if (!outOfReach(i, j, d, 4 * eps)) meshes.push(probe[j]); }
     if (!meshes.length) return null;
     let best = null;
     for (const { p, n } of pts) {
@@ -131,9 +138,10 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
       const o = p.clone().addScaledVector(d, -eps); if (o.distanceToSquared(c) > eps * eps) o.add(c.clone().sub(o).setLength(eps));
       ray.set(o, d);
       const h = ray.intersectObjects(meshes, false).find((h) => !skip || !skip(h));
-      if (h && (!best || h.distance < best.distance)) best = h;
+      if (h && (!best || h.distance < best.distance)) { best = h; ray.far = h.distance; }   // only a nearer hit can replace it: the rays after it look no further
     }
-    return best && { gap: Math.max(0, best.distance - eps), object: bodies[probe.indexOf(best.object)] };
+    ray.far = Infinity;
+    return best && { gap: Math.max(0, best.distance - eps), object: best.object.body };
   };
   // Contact probes, double-sided: an outward ray from just under a face meets a back face first when that face sits
   // inside another body (a head in its countersink, a thread in its tap drill), a front face within a touch when it rests on one.
@@ -171,7 +179,8 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
     }
     return sum.lengthSq() > 1e-9 ? sum.normalize() : best.d;
   };
-  const plan = bodies.map((m, i) => (() => {
+  const plan = [];
+  for (const [i, m] of bodies.entries()) { yield; plan.push((() => {
     const { c, half, r } = info[i];
     const radial = c.clone().sub(centre);
     const bigger = bodies.filter((o, j) => j !== i && info[j].r >= r);
@@ -179,7 +188,7 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
     const ext = (d) => extOf(half, d);
     const free = (d) => hit(d)?.gap ?? Infinity;
     const len = (d) => Math.max(Math.abs(radial.dot(d.clone().normalize())), 2 * ext(d));
-    const rideOn = (o) => { const j = bodies.indexOf(o); return info[j].r > r || j < i ? o : null; };   // no cycles: bigger, ties by order
+    const rideOn = (o) => { const j = ix.get(o); return info[j].r > r || j < i ? o : null; };   // no cycles: bigger, ties by order
     const P = { m, i, radial, ext, len, free, hit, cands: [], dir: null, parent: null };
     // what its joint says comes before anything the shape suggests
     const H = hints.get(m);
@@ -284,7 +293,7 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
     P.dir = radial.lengthSq() ? radial.clone().normalize() : null;   // the central body stays
     P.radialLen = radial.length(); P.fallback = true;
     return P;
-  })());
+  })()); }
   // A joint's parent is what a body rides on (unless that would make a loop: A on B on A).
   const planOf = new Map(plan.map((P) => [P.m, P]));
   for (const P of plan) {
@@ -302,12 +311,12 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
   const span = (i, d) => { const c = info[i].c.dot(d), e = extOf(info[i].half, d); return [c - e, c + e]; };
   for (const P of plan) {
     if (!P.leave || !P.dir) continue;
-    const d = P.dir.clone().normalize(), top = span(bodies.indexOf(P.leave), d)[1];
+    const d = P.dir.clone().normalize(), top = span(ix.get(P.leave), d)[1];
     if (top > span(P.i, d)[1] + 1e-6) continue;
     let need = P.offset.length();
     for (const R of plan) {
       const rel = new THREE.Vector3(); let x = R;   // R's travel relative to P, through its chain of rides
-      for (let n = 0; x && x !== P && n < plan.length; x = x.parent && plan[bodies.indexOf(x.parent)], n++) rel.add(x.offset);
+      for (let n = 0; x && x !== P && n < plan.length; x = x.parent && planOf.get(x.parent), n++) rel.add(x.offset);
       if (x !== P) continue;
       need = Math.max(need, top - span(R.i, d)[0] - rel.dot(d));
     }
@@ -322,13 +331,26 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
   // nothing clear re-aims what is left onto the clearest of its candidates against what remains; failing that, the
   // roomiest way, stopping short of the hit.
   // does Q ride on P (through any chain)? its position is then P's plus its own, and that own travel is Q's to clear
-  const ridesOn = (Q, P) => { const seen = new Set(); for (let x = Q; x && x.parent && !seen.has(x); x = plan[bodies.indexOf(x.parent)]) { seen.add(x); if (x.parent === P.m) return true; } return false; };
+  // (what a part rides is settled by here: its chain is walked once, and asked of a million times on a board of 2,000 parts)
+  const chain = new Map();
+  const ridesOn = (Q, P) => { let up = chain.get(Q); if (!up) { chain.set(Q, up = new Set()); const seen = new Set(); for (let x = Q; x && x.parent && !seen.has(x); x = planOf.get(x.parent)) { seen.add(x); up.add(x.parent); } } return up.has(P.m); };
   const off = new Set();   // taken off already
   // the assembly P is in: its nearest ancestor that came off (P sits on it still), or null for the main one
-  const space = (P) => { const seen = new Set(); for (let x = P.parent && plan[bodies.indexOf(P.parent)]; x && !seen.has(x); x = x.parent && plan[bodies.indexOf(x.parent)]) { seen.add(x); if (off.has(x)) return x; } return null; };
+  const space = (P) => { const seen = new Set(); for (let x = P.parent && planOf.get(P.parent); x && !seen.has(x); x = x.parent && planOf.get(x.parent)) { seen.add(x); if (off.has(x)) return x; } return null; };
   // clearance of P moving by `v` from rest among `among`, of which those in `moving` travel at the same time (relative
   // motion) and the rest stand still. The smallest gap left along the path (negative: they meet before the end of the
   // travel) and what closes it.
+  // P's probe of Q along a direction is asked again every round, and nothing it reads moves during a solve: each is
+  // cast once (3 of 4 were repeats, and the rays were nearly all of the solve). The same direction to the last bit, or
+  // it is cast again: the answers are the ones every call would have had.
+  const memo = plan.map(() => new Map()), unit = new THREE.Vector3();
+  const probed = (P, Q, rel) => {
+    unit.copy(rel).normalize();
+    let list = memo[P.i].get(Q.i); if (!list) memo[P.i].set(Q.i, list = []);
+    let e = list.find((e) => e.x === unit.x && e.y === unit.y && e.z === unit.z);
+    if (!e) list.push(e = { x: unit.x, y: unit.y, z: unit.z, h: hitFrom(P.i, rel, [Q.m], Q.m === P.housing ? P.lip : undefined) });
+    return e.h;
+  };
   const clearance = (P, v, among, moving) => {
     let worst = Infinity, by = null;
     for (const Q of among) {
@@ -336,7 +358,7 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
       if (Q === P || ridesOn(Q, P)) continue;
       const rel = moving.has(Q) ? v.clone().sub(Q.offset) : v.clone(); if (rel.length() < 0.1 * v.length()) continue;   // same way, a tenth of the drift: not a collision
       if (info[P.i].c.distanceTo(info[Q.i].c) > info[P.i].r + info[Q.i].r + 2 * rel.length()) continue;
-      const h = hitFrom(P.i, rel, [Q.m], Q.m === P.housing ? P.lip : undefined); if (!h) continue;
+      const h = probed(P, Q, rel); if (!h) continue;
       const g = h.gap - 2 * rel.length(); if (g < worst) { worst = g; by = Q; }
     }
     return { worst, by };
@@ -380,15 +402,16 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
     // A plain radial is no rule: that part goes when its own travel is clear, and is never re-aimed out.
     const out = (P) => clearance(P, P.dir.clone().multiplyScalar(Math.max(P.offset.length(), reach(P, P.dir, amongOf(P)) / 2)), amongOf(P), none).worst >= 0;
     // a direction between the axes (away from two touches at once) is a guess: of its candidates, the clearest way out
-    let ready = [...left].filter((P) => (P.fallback ? clearance(P, P.offset, amongOf(P), none).worst >= 0 : Math.max(...P.dir.toArray().map(Math.abs)) < 0.95 ? reaim(P, amongOf(P), false, true) : out(P)));
+    let ready = yield* pick(left, (P) => (P.fallback ? clearance(P, P.offset, amongOf(P), none).worst >= 0 : Math.max(...P.dir.toArray().map(Math.abs)) < 0.95 ? reaim(P, amongOf(P), false, true) : out(P)));
     // nothing can come off: whatever can leave along another candidate does; else what is clear for its own travel
     // (a knob free to move in its slot); else the clearest candidate for its own travel; else the roomiest, stopping short
-    if (!ready.length) ready = [...left].filter((P) => !P.fallback && reaim(P, amongOf(P), false, true));
-    if (!ready.length) ready = [...left].filter((P) => clearance(P, P.offset, amongOf(P), none).worst >= 0);
-    if (!ready.length) ready = [...left].filter((P) => reaim(P, amongOf(P), false));
-    if (!ready.length) ready = [...left].filter((P) => reaim(P, amongOf(P), true));
+    if (!ready.length) ready = yield* pick(left, (P) => !P.fallback && reaim(P, amongOf(P), false, true));
+    if (!ready.length) ready = yield* pick(left, (P) => clearance(P, P.offset, amongOf(P), none).worst >= 0);
+    if (!ready.length) ready = yield* pick(left, (P) => reaim(P, amongOf(P), false));
+    if (!ready.length) ready = yield* pick(left, (P) => reaim(P, amongOf(P), true));
     // moving together: one blocked by another of the round waits, unless they block each other
-    const set = new Set(ready), blocked = new Map(ready.map((P) => [P, clearance(P, P.offset, ready.filter((Q) => space(Q) === space(P)), set)]));
+    const set = new Set(ready), blocked = new Map();
+    for (const P of ready) { blocked.set(P, clearance(P, P.offset, ready.filter((Q) => space(Q) === space(P)), set)); yield; }
     const now = ready.filter((P) => { const b = blocked.get(P); return b.worst >= 0 || !b.by || blocked.get(b.by)?.by === P; });
     if (globalThis.process?.env?.EXPLODE_TRACE) for (const P of left) { const b = clearance(P, P.offset, amongOf(P), none); console.error(`[round ${s}] ${P.m.userData.name?.slice(0, 24).padEnd(24)} in ${space(P)?.m.userData.name?.slice(0, 12) ?? 'main'} dir ${P.dir.toArray().map((v) => v.toFixed(2))} len ${P.offset.length().toFixed(1)} ${set.has(P) ? (now.includes(P) ? 'GOES' : 'waits (round-mate ' + blocked.get(P).by?.m.userData.name?.slice(0, 20) + ')') : 'blocked by ' + b.by?.m.userData.name?.slice(0, 24) + ' at ' + b.worst.toFixed(1)}`); }
     for (const P of now.length ? now : ready) { P.stage = Math.min(s, 5); P.round = s; left.delete(P); off.add(P); }
@@ -397,6 +420,7 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
   // own travel, away from it, still ends outside what it left (the board out of the shell's back by more than its
   // components lift off it). Riders through any chain; the travel only ever grows.
   for (const A of plan) {
+    yield;
     if (!A.dir || !A.offset.length()) continue;
     const riders = plan.filter((R) => ridesOn(R, A)); if (!riders.length) continue;
     const d = A.offset.clone().normalize(), others = plan.filter((Q) => Q !== A && !riders.includes(Q));
@@ -413,6 +437,7 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
   const world = (P) => { const v = new THREE.Vector3(); for (let x = P, n = 0; x && n <= plan.length; x = x.parent && planOf.get(x.parent), n++) v.addScaledVector(x.offset, 2); return v; };
   const stacks = (P) => P.dir && P.offset.length() && !P.fallback && P.round !== undefined;
   for (const P of plan.filter(stacks).sort((a, b) => b.round - a.round)) {
+    yield;
     const wp = world(P), d = wp.clone().normalize(), a = axisOf(d);
     for (const Q of plan) {
       if (!stacks(Q) || Q.settled || Q.round >= P.round || ridesOn(P, Q) || ridesOn(Q, P)) continue;

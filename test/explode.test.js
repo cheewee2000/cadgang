@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { explodeOffsets } from '../web/explode.js';
+import { explodeOffsets, explodeSteps } from '../web/explode.js';
 
 const box = (w, h, d, x, y, z) => { const g = new THREE.BoxGeometry(w, h, d); g.translate(x, y, z); return new THREE.Mesh(g); };
 const dir = (m) => m.userData.offset.clone().normalize().toArray().map((v) => Math.round(v * 100) / 100 + 0);
@@ -199,4 +199,47 @@ test('a part off in a later round ends beyond one that left the same way before 
   assert.ok(lid.userData.stage < block.userData.stage);
   const end = (m, low) => { m.geometry.computeBoundingBox(); let z = low ? m.geometry.boundingBox.min.z : m.geometry.boundingBox.max.z; for (let x = m; x; x = x.userData.parent) z += 2 * x.userData.offset.z; return z; };
   assert.ok(end(lid, true) >= end(block, false), `lid bottom ${end(lid, true)} under the block's top ${end(block, false)}`);
+});
+
+test('the solve taken a step at a time lands where the solve at once does, and writes the bodies only in its last step', () => {
+  // the tray, lid and block above: two rounds, a part pushed on after them
+  const make = () => [merged([box(40, 40, 2, 0, 0, -1), box(2, 40, 8, -19, 0, 4), box(2, 40, 8, 19, 0, 4), box(36, 2, 8, 0, -19, 4), box(36, 2, 8, 0, 19, 4)]), new THREE.Mesh(new THREE.BoxGeometry(40, 40, 1, 8, 8, 1).translate(0, 0, 8.5)), box(10, 10, 7, 0, 0, 3.5)];
+  const whole = make(), paced = make(), centre = new THREE.Vector3(0, 0, 3);
+  explodeOffsets(whole, centre);
+  let steps = 0;
+  for (const _ of explodeSteps(paced, centre)) { steps++; assert.ok(paced.every((m) => m.userData.offset === undefined), 'a body written before the solve was done'); }
+  assert.ok(steps > 3 * paced.length, `${steps} steps: a page could not draw between them`);
+  const out = (bodies) => bodies.map((m) => [...m.userData.offset.toArray(), bodies.indexOf(m.userData.parent), m.userData.stage]);
+  assert.deepEqual(out(paced), out(whole));
+  assert.ok(paced.every((m) => !m.geometry.boundsTree), 'the ray trees the solver built are still on the bodies');
+});
+
+test('where the bodies stand while the solve runs does not matter: it reads their geometry at rest', () => {
+  // the page solves with the parts pulled apart, posed by a joint or dragged aside, and goes on moving them between steps.
+  // The board, standoff, lid and screw above, and a second standoff that is a repeat (the first one's geometry, its own place).
+  const tube = (r, h, z, bore = false) => { const g = new THREE.CylinderGeometry(r, r, h, 48, 1, true); if (bore) g.scale(-1, 1, 1); g.rotateX(Math.PI / 2); g.translate(0, 0, z); return new THREE.Mesh(g); };
+  const disc = (ri, ro, z, up) => { const g = new THREE.RingGeometry(ri, ro, 48); if (!up) g.rotateX(Math.PI); g.translate(0, 0, z); return new THREE.Mesh(g); };
+  const make = () => {
+    const standoff = merged([tube(2, 6, 4), tube(0.8, 6, 4, true), disc(0.8, 2, 7, true), disc(0.8, 2, 1, false)]);
+    const twin = new THREE.Mesh(standoff.geometry); twin.userData.faces = standoff.userData.faces; twin.userData.home = new THREE.Matrix4().makeTranslation(-8, 0, 0);
+    return [merged([box(13.8, 30, 1.5, -8.1, 0, 7.75), box(13.8, 30, 1.5, 8.1, 0, 7.75), box(2.4, 13.8, 1.5, 0, -8.1, 7.75), box(2.4, 13.8, 1.5, 0, 8.1, 7.75)]), box(30, 30, 1, 0, 0, 0.5), standoff,
+      merged([tube(1, 7.5, 4.75), disc(0, 1, 1, false), tube(2.1, 1, 9), disc(1, 2.1, 8.5, false), disc(0, 2.1, 9.5, true)]), twin];
+  };
+  const shove = (m, k) => { m.position.set(5 * k + 1, -3, 7 - k); m.quaternion.setFromAxisAngle(new THREE.Vector3(1, 2, 3).normalize(), 0.4 + k); m.updateMatrixWorld(true); };
+  const out = (bodies) => bodies.map((m) => [...m.userData.offset.toArray(), bodies.indexOf(m.userData.parent), m.userData.stage]);
+  const rest = make(), moved = make(), centre = new THREE.Vector3(12, 0, 6);
+  explodeOffsets(rest, centre);
+  moved.forEach(shove);   // off rest before the first step, and shoved again after every step
+  let k = 0; for (const _ of explodeSteps(moved, centre)) shove(moved[k % moved.length], ++k);
+  assert.deepEqual(out(moved), out(rest));
+  assert.ok(rest.slice(2).every((m) => m.userData.offset.z !== 0 && m.userData.parent), 'the fixture no longer exercises bores and rides');
+});
+
+test('a block in the corner of a tray comes out of the open top: each way out is probed for itself', () => {
+  // it touches the floor and one wall, so its rule points between the two, and the rounds ask the tray about every
+  // axis in turn. Only up is clear: a probe answered from another direction's would send it into a wall.
+  const tray = merged([box(40, 40, 2, 0, 0, -1), box(2, 40, 20, -19, 0, 10), box(2, 40, 20, 19, 0, 10), box(36, 2, 20, 0, -19, 10), box(36, 2, 20, 0, 19, 10)]);
+  const block = box(6, 6, 6, -15, 0, 3);
+  explodeOffsets([tray, block], new THREE.Vector3(0, 0, 10));
+  assert.deepEqual(dir(block), [0, 0, 1]);
 });
