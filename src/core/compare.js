@@ -144,11 +144,15 @@ const near = (a, b, tol) => a.every((v, k) => Math.abs(v - b[k]) <= tol);
 // triangles, cutting the same corners: a count alone is not enough, two meshings of a small part can share it).
 const oneMesh = (a, b) => a.tris === b.tris && Math.abs(a.sag - b.sag) <= 1e-4 * Math.max(a.sag, b.sag) && Math.abs(a.dVolume - b.dVolume) <= 1e-4 * Math.max(a.dVolume, b.dVolume);
 const rough = (a, b, tol, what) => (oneMesh(a, b) ? 0 : tol.facets * (a[what] + b[what]));
+// The volume a float32 coordinate's own rounding may move: one step of the number at the body's farthest coordinate, over
+// its whole surface. Nothing on an ordinary part; on a pad 10 µm thick 50 mm from the origin it is more than `volume` allows,
+// and the same pad placed by two routes (written out by the server, or the first copy carried to its place by the page) differs by it.
+const grain = (a, b) => 2 ** -23 * Math.max(...a.box.map(Math.abs), ...b.box.map(Math.abs)) * Math.max(a.area, b.area);
 const reach = (a, b, tol) => Math.max(tol.mm, tol.length * Math.max(a.diag, b.diag)) + rough(a, b, tol, 'sag');   // mm two lengths of these bodies may differ by
 
 /** The same shape, wherever it sits and however it lies. */
 export function sameShape(a, b, tol = TOL) {
-  return Math.abs(a.volume - b.volume) <= tol.volume * Math.max(a.volume, b.volume) + rough(a, b, tol, 'dVolume')
+  return Math.abs(a.volume - b.volume) <= tol.volume * Math.max(a.volume, b.volume) + rough(a, b, tol, 'dVolume') + grain(a, b)
     && Math.abs(a.area - b.area) <= tol.area * Math.max(a.area, b.area) + rough(a, b, tol, 'dArea')
     && near(a.spread, b.spread, reach(a, b, tol));
 }
