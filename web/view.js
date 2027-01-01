@@ -3853,7 +3853,6 @@ $('#firstOpenBtn').addEventListener('click', () => $('#fileInput').click());
 const CLAUDE_CODE = 'https://claude.com/product/claude-code';
 function firstOpen(h) {
   if (follow) { $('#drop .first').hidden = true; return; }   // the iPad trails the Mac: nothing to open there
-  if (h.example) { $('#exampleBtn').hidden = false; $('#exampleBtn').onclick = () => window.cadgangOpen(h.example); }
   if (h.claude === 'connected') {
     $('#claudeAct').innerHTML = '<span class="ok">✓ Connected</span>';
     $('#claudeSays').textContent = 'Try: “A plywood stool, 18 in high, from a 2 × 4 ft panel.”';

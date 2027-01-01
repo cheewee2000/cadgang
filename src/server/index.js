@@ -71,12 +71,11 @@ app.use('/api/cells', (req, res, next) => { if ((req.method === 'GET' && !req.ge
 /** This machine's first LAN IPv4: an iPad on the same Wi-Fi reaches the viewer at http://<lan>:PORT/view?follow. */
 // Only the desktop app lets a LAN client open local paths (mayReadLocal), so only it offers the link.
 const lan = () => process.env.CADGANG_DESKTOP === '1' && Object.values(os.networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal)?.address || null;
-// The empty window offers this to open (the slat bench, v1), and says whether Claude Code is connected (null: a dev server, which doesn't connect it).
-const EXAMPLE = path.join(ROOT, 'web', 'examples', 'slat-bench-v1.step');
+// The empty window says whether Claude Code is connected (null: a dev server, which doesn't connect it).
 let claude = null;
 app.get('/api/health', (req, res) => res.json({
   ok: true, version: VERSION, clients: wss.clients.size, lan: lan(), port: PORT, cells: cells.filePath,
-  brep: kernelStats(), example: fs.existsSync(EXAMPLE) ? EXAMPLE : null, claude,
+  brep: kernelStats(), claude,
 }));
 /** The open files: one per page that announced its subject (a ?follow page never does), the focused
  *  one flagged. An iPad follower shows them as tabs and trails the flagged one (v0.14.12: before it
