@@ -71,6 +71,14 @@ test('facing() that matched nothing says which way the nearest face does face', 
     /6 of the shape's 6 faces reached \.facing\("\+z"\) \(6 PLANE\) and it kept none: the nearest is 20° off that direction \(the tolerance is 5°\), a PLANE centred at \[0, -1\.7101, 4\.6985\] whose normal is \[0, -0\.342, 0\.9397\]/);
 }));
 
+test('facing() that matched nothing names the tolerance that would have kept the nearest face, when it leans that way', () => inScope(() => {
+  const tilted = ops.rotate(ops.box(20, 10, 5), 20, [1, 0, 0]);
+  assert.throws(() => q.faces(tilted).facing('+z').expect(1), /whose normal is \[0, -0\.342, 0\.9397\] — \.facing\("\+z", 25\) would keep it\./);
+  assert.equal(q.faces(tilted).facing('+z', 25).count(), 1, 'and it does');
+  // no face of a box is within 45° of its corner's diagonal: a wider tolerance is not the answer there
+  assert.throws(() => q.faces(ops.box(10, 10, 10)).facing([1, 1, 1]).expect(1), (e) => /the nearest is 54\.7° off that direction/.test(e.message) && !/would keep it/.test(e.message));
+}));
+
 test('a cut that removes nothing and an intersection of two shapes apart say so in the log, with the boxes', () => inScope(() => {
   const logs = [], { brep } = cellApi({ logs }), body = brep.box(60, 40, 24);
   brep.subtract(body, brep.translate(brep.cylinder(3, 10), [0, 0, 40]));

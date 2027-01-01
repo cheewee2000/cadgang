@@ -438,7 +438,10 @@ export class Query {
         if (!flat.length) return 'none of them has a normal';
         const off = (e) => { const d = dot(e.d.normal, vec); return Math.acos(Math.max(-1, Math.min(1, signed ? d : Math.abs(d)))) / RAD; };
         const best = flat.reduce((a, b) => (off(b) < off(a) ? b : a));
-        return `the nearest is ${Math.round(off(best) * 10) / 10}° off that direction (the tolerance is ${toleranceDeg}°), a ${best.d.kind} centred at [${best.d.center.join(', ')}] whose normal is [${best.d.normal.join(', ')}]`;
+        // and the tolerance that takes it in, the next 5° at least half a degree clear of it: only for a face that leans that
+        // way, since past 45° it faces another
+        const wider = off(best) < 45 ? ` — .facing(${JSON.stringify(dir)}, ${Math.floor((off(best) + 0.5) / 5) * 5 + 5}) would keep it` : '';
+        return `the nearest is ${Math.round(off(best) * 10) / 10}° off that direction (the tolerance is ${toleranceDeg}°), a ${best.d.kind} centred at [${best.d.center.join(', ')}] whose normal is [${best.d.normal.join(', ')}]${wider}`;
       },
     });
   }
