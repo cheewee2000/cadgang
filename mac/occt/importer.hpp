@@ -44,6 +44,11 @@ public:
     virtual std::string GetName () const = 0;
     virtual bool GetColor (Color& color) const = 0;
     virtual void EnumerateFaces (const std::function<void (const Face& face)>& onFace) const = 0;
+
+    // cadgang: what this mesh is an occurrence of, for a repeated part (a screw used forty times shares one shape):
+    // `key` names the shape without its placement, `at` is the placement, rows of a rigid 3x4. False when the mesh has
+    // no such shape, or is placed with a mirror or a scale (its triangles are then not a rigid copy of another's).
+    virtual bool GetOccurrence (std::pair<const void*, int>&, double[12]) const { return false; }
 };
 
 class Node
