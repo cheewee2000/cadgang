@@ -20,6 +20,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { attachOrbitInput } from './orbitinput.js';
+import { orbitBudget } from './budget.js';
 import { createMarkup } from './markup.js';
 import { parseDxf } from './dxf.js';
 import { creaseEdges } from './edges.js';
@@ -221,6 +222,7 @@ function pullCloth(e, c) {
 
 function clearModel() {
   endSoft();
+  budget.reset();   // the next file is timed afresh
   // An attached file's parts are kept for the next reload (attachedParts), and the turn was baked into their
   // numbers (bakeRot): put them back in the file's frame, or the reload turns them a second time.
   if (rot.w < 1 - 1e-9 && attachedParts.size) {
@@ -3468,6 +3470,7 @@ $('#tipsBtn').addEventListener('click', () => {
 window.addEventListener('storage', (e) => {
   if (e.key !== PREFS_KEY && e.key !== TIPS_KEY) return;
   if (e.key === PREFS_KEY) try { const v = JSON.parse(e.newValue)?.tips; if (typeof v === 'boolean' && v !== ui.tips) setTips(v); } catch {}
+  if (e.key === PREFS_KEY) try { const v = JSON.parse(e.newValue)?.budget; if (typeof v === 'boolean') setBudget(v, false); } catch {}
   hintShow();
 });
 // For scale: a quarter, a tennis ball, a sheet of looseleaf or a basketball beside the model, above Fit.
@@ -3554,6 +3557,25 @@ function resetPlacement() {
   say(`${ms.length} part${ms.length === 1 ? '' : 's'} back where the file put ${ms.length === 1 ? 'it' : 'them'}`);
 }
 
+// INTERACTION BUDGET (budget.js): a model this Mac turns slowly loses its edge overlay and draws one device pixel per
+// CSS pixel while the camera moves, and is drawn in full a moment after it stops. WIRE keeps its edges: they are the
+// picture. The Metal and WebGL renders pace themselves. Fast orbit in the right-click menu turns it off, per person.
+ui.budget = true;
+const budget = Object.assign(orbitBudget(), { light: false, pos: new THREE.Vector3(), quat: new THREE.Quaternion(), proj: new THREE.Matrix4() });
+function interactionBudget() {
+  const moving = !(camera.position.equals(budget.pos) && camera.quaternion.equals(budget.quat) && camera.projectionMatrix.equals(budget.proj));
+  budget.pos.copy(camera.position); budget.quat.copy(camera.quaternion); budget.proj.copy(camera.projectionMatrix);
+  const light = budget.frame(performance.now(), moving) && ui.budget && !rt.on;
+  if (light === budget.light) return;
+  budget.light = light;
+  edges.visible = (ui.edges && !light) || ui.wire;
+  renderer.setPixelRatio(light ? 1 : Math.min(window.devicePixelRatio, 2));
+}
+function setBudget(on, keep = true) {
+  ui.budget = on;
+  if (keep) try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...JSON.parse(localStorage.getItem(PREFS_KEY)), budget: on })); } catch {}
+}
+
 // MATERIALS needs something for metal and glass to reflect in the live view: a soft studio room.
 let roomEnv = null;
 function frame() {
@@ -3568,6 +3590,7 @@ function frame() {
   stepViewTween();
   planes.follow();
   applyCamera();
+  interactionBudget();
   updateSilhouettes();
   updateTriad();
   // The ground goes as soon as it would hide the model: seen from under it (camera below it, or an ortho view
@@ -3920,6 +3943,7 @@ const CMDS = [
   { key: 'g', label: 'Grid', run: () => toggle('grid', '#gridBtn'), btn: '#gridBtn', on: () => ui.grid },
   { key: 'g', shift: true, label: 'Ruler', run: () => toggle('ruler', '#rulerBtn'), btn: '#rulerBtn', on: () => ui.ruler },
   { label: 'Tips', run: () => $('#tipsBtn').click(), btn: '#tipsBtn', on: () => ui.tips },
+  { label: 'Fast orbit', run: () => { setBudget(!ui.budget); say(ui.budget ? 'fast orbit on: a model that turns slowly is drawn lighter while it moves' : 'fast orbit off: every frame is drawn in full'); }, on: () => ui.budget },
   { key: 'c', label: 'Color parts', run: () => toggle('color', '#colorBtn'), btn: '#colorBtn', on: () => ui.color },
   { key: 'k', label: 'Render (global illumination)', run: () => setRender(!rt.on), btn: '#renderBtn', on: () => rt.on },
   { key: 'o', label: 'Orthographic', run: () => setOrtho(!ui.ortho), btn: '#orthoBtn', on: () => ui.ortho },
@@ -4029,7 +4053,7 @@ function commit() {
   history.list.splice(history.i + 1); history.list.push(s);
   if (history.list.length > 200) history.list.shift();   // ponytail: each step is the whole state as text (725 KB at 14,000 bodies, plus every picture mark), so not without end; a byte budget if 200 is ever too few or too many
   history.i = history.list.length - 1;
-  try { localStorage.setItem(PREFS_KEY, JSON.stringify({ look: ui.look, edges: ui.edges, wire: ui.wire, grid: ui.grid, ruler: ui.ruler, units: ui.units, scroll: ui.scroll, light: ui.light, ground: ui.ground, color: ui.color, ortho: ui.ortho, mode: ui.mode, tips: ui.tips })); } catch {}
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify({ look: ui.look, edges: ui.edges, wire: ui.wire, grid: ui.grid, ruler: ui.ruler, units: ui.units, scroll: ui.scroll, light: ui.light, ground: ui.ground, color: ui.color, ortho: ui.ortho, mode: ui.mode, tips: ui.tips, budget: ui.budget })); } catch {}
   saveDisplay();
 }
 // View preferences outlive the page, like the theme. Section, explode and body
@@ -4046,6 +4070,7 @@ function applyPrefs(p) {
   if (typeof p?.ortho === 'boolean' && p.ortho !== ui.ortho) setOrtho(p.ortho);
   if (p?.mode === 'joint') setMode('joint');
   if (p?.tips === false) setTips(false);
+  if (p?.budget === false) setBudget(false, false);
 }
 try { applyPrefs(JSON.parse(localStorage.getItem(PREFS_KEY))); } catch {}
 hintShow();   // after the preferences: a person who turned Tips off is not shown one
