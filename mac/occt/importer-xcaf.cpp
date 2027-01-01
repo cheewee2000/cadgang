@@ -12,6 +12,8 @@
 #include <XCAFDoc_DocumentTool.hxx>
 
 #include <unordered_map>
+#include <cmath>
+#include <gp_Trsf.hxx>
 
 static std::string GetLabelNameNoRef (const TDF_Label& label)
 {
@@ -165,6 +167,19 @@ public:
             XcafFace outputFace (face, shapeTool, colorTool);
             onFace (outputFace);
         }
+    }
+
+    // cadgang: the TShape and the orientation are the shape without its placement (the faces below it, their order,
+    // their triangles and their winding are all the TShape's, turned by the orientation); the location is the placement.
+    virtual bool GetOccurrence (std::pair<const void*, int>& key, double at[12]) const override
+    {
+        const gp_Trsf t = shape.Location ().Transformation ();
+        if (t.IsNegative () || std::abs (t.ScaleFactor () - 1.0) > 1e-12) {
+            return false;
+        }
+        key = { shape.TShape ().get (), (int) shape.Orientation () };
+        for (int r = 1; r <= 3; r++) for (int c = 1; c <= 4; c++) at[(r - 1) * 4 + (c - 1)] = t.Value (r, c);
+        return true;
     }
 
 private:

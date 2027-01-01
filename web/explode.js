@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
 import { cylinderFit } from './measure.js';
+import { atRest, restBox } from './cadbuf.js';   // a repeated part's geometry is the first one's: read at rest, it is this part's own
 
 /**
  * Explode vectors. radialOffsets is the instant default: out from the assembly centre.
@@ -33,7 +34,7 @@ export function radialOffsets(bodies, centre) {
   for (const m of bodies) {
     m.userData.stage = 0;
     m.geometry.computeBoundingBox();
-    m.userData.offset = m.geometry.boundingBox.getCenter(new THREE.Vector3()).sub(centre);
+    m.userData.offset = restBox(m).getCenter(new THREE.Vector3()).sub(centre);
     m.userData.parent = null;
   }
 }
@@ -41,13 +42,13 @@ export function radialOffsets(bodies, centre) {
 /** The cylinders among a body's B-rep faces: axis, centre, radius, span. */
 export function cylinders(m) {
   const faces = m.userData.faces; if (!faces) return [];
-  const pos = m.geometry.getAttribute('position'), idx = m.geometry.index?.array;
+  const pos = m.geometry.getAttribute('position'), idx = m.geometry.index?.array, rest = atRest(m);
   const out = [];
   for (const f of faces) {
     if (f.count < 6) continue;
     const tris = [], centroid = new THREE.Vector3(), tmp = new THREE.Vector3(); let area = 0;
     for (let t = f.first; t < f.first + f.count; t++) {
-      const v = (k) => new THREE.Vector3().fromBufferAttribute(pos, idx ? idx[3 * t + k] : 3 * t + k);
+      const v = (k) => rest(new THREE.Vector3().fromBufferAttribute(pos, idx ? idx[3 * t + k] : 3 * t + k));
       const tri = new THREE.Triangle(v(0), v(1), v(2)); const a = tri.getArea(); if (!a) continue;
       tris.push(tri); area += a; centroid.addScaledVector(tri.getMidpoint(tmp), a);
     }
@@ -67,16 +68,16 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
   const ray = new THREE.Raycaster();
   const info = bodies.map((m) => {
     m.geometry.computeBoundingBox();
-    const b = m.geometry.boundingBox;
+    const b = restBox(m);
     const half = b.getSize(new THREE.Vector3()).multiplyScalar(0.5);
     // Surface sample: a triangle's midpoint and its outward normal. Probes only cast from faces that lead the
     // travel; a face swept along its own plane (a bore wall sliding on its pin) is not in the way of anything.
     // ponytail: sample by triangle stride — dense fillets get more probes than flat faces; a thin flange with
     // two triangles may get none
-    const pos = m.geometry.getAttribute('position'), idx = m.geometry.index?.array, nTri = (idx ? idx.length : pos.count) / 3;
+    const pos = m.geometry.getAttribute('position'), idx = m.geometry.index?.array, nTri = (idx ? idx.length : pos.count) / 3, rest = atRest(m);
     const step = Math.max(1, Math.floor(nTri / 64)), pts = [], tri = new THREE.Triangle();
     for (let t = 0; t < nTri; t += step) {
-      const v = (k) => new THREE.Vector3().fromBufferAttribute(pos, idx ? idx[3 * t + k] : 3 * t + k);
+      const v = (k) => rest(new THREE.Vector3().fromBufferAttribute(pos, idx ? idx[3 * t + k] : 3 * t + k));
       tri.set(v(0), v(1), v(2));
       const n = tri.getNormal(new THREE.Vector3()); if (!n.lengthSq()) continue;
       pts.push({ p: tri.getMidpoint(new THREE.Vector3()), n });
@@ -90,8 +91,10 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
   // Built fresh each solve: a turn of the model rewrites the geometry, and a kept tree would answer for the old pose.
   // (The viewer keeps one per body for its own rays and drops it on a turn, so one that is there is current.)
   const made = bodies.filter((m) => !m.geometry.boundsTree);
-  for (const m of made) m.geometry.boundsTree = new MeshBVH(m.geometry, { indirect: true });
-  const probe = bodies.map((m) => Object.assign(new THREE.Mesh(m.geometry), { raycast: acceleratedRaycast }));
+  for (const m of made) m.geometry.boundsTree ??= new MeshBVH(m.geometry, { indirect: true });   // once for the repeated parts that share it
+  // A repeated part's probe stands where the part does: the rays, and the points they hit, are in the model's frame either way.
+  const probeOf = (m, mat) => { const p = Object.assign(new THREE.Mesh(m.geometry, mat), { raycast: acceleratedRaycast }), H = m.userData.home; if (H) { p.matrixAutoUpdate = false; p.matrix.copy(H); p.matrixWorld.copy(H); } return p; };
+  const probe = bodies.map((m) => probeOf(m));
   const extOf = (half, v) => Math.abs(v.x) * half.x + Math.abs(v.y) * half.y + Math.abs(v.z) * half.z;   // half-extent along unit v
   // Probe body i's travel along d: a ray from each of its sampled surface points, front faces only, the
   // nearest hit as the gap to the first thing it would run into. One ray from the centre saw through
@@ -134,7 +137,7 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
   };
   // Contact probes, double-sided: an outward ray from just under a face meets a back face first when that face sits
   // inside another body (a head in its countersink, a thread in its tap drill), a front face within a touch when it rests on one.
-  const probe2 = bodies.map((m) => Object.assign(new THREE.Mesh(m.geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })), { raycast: acceleratedRaycast }));
+  const probe2 = bodies.map((m) => probeOf(m, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })));
   // The body a pin's shoulder bears on as it leaves along d: its faces looking back (n·d < -0.3) that rest on or sit in a
   // body other than the housing. A screw rides the lid under its head, not the standoff it threads into — riding the
   // standoff, which leaves the other way, it would sink with the board instead of coming out of the lid.
@@ -146,7 +149,8 @@ export function explodeOffsets(bodies, centre, hints = new Map()) {
       const h = ray.intersectObjects(probe2, false).find((h) => h.object !== probe2[i]);
       if (!h) continue;
       const j = probe2.indexOf(h.object);
-      if (j === housing || (h.face.normal.dot(n) < 0 && h.distance > 0.1 * r + eps)) continue;   // a front face beyond a touch: not resting on it
+      const H = bodies[j].userData.home, fn = H ? h.face.normal.clone().transformDirection(H) : h.face.normal;   // the face's normal is in its geometry's frame
+      if (j === housing || (fn.dot(n) < 0 && h.distance > 0.1 * r + eps)) continue;   // a front face beyond a touch: not resting on it
       if (best < 0 || info[j].r > info[best].r) best = j;
     }
     return best < 0 ? null : bodies[best];

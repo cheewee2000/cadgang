@@ -24,6 +24,7 @@ import { orbitBudget } from './budget.js';
 import { createMarkup } from './markup.js';
 import { parseDxf } from './dxf.js';
 import { creaseEdges } from './edges.js';
+import { readCad, subGeometry, atToMatrix, flatCad, fromRest, atRest, restBox } from './cadbuf.js';
 import { explodeOffsets, radialOffsets, cylinders } from './explode.js';
 import { normalizeJoint, solvePoses, sweepJoints, valueRange, clampValue, pitchFor, turns, eulerOf, planeAxes, JOINT_LABEL } from './joints.js';
 import { renderDrawing } from './drawing.js';
@@ -198,6 +199,7 @@ let grid = null;
 let bbox = null;
 let joints = [];   // see JOINTS: the bodies that move on an axis
 let states = [];   // see STATES: saved positions of every part, recalled by name
+const INSTANCES = new URLSearchParams(location.search).get('instances') === '0' ? '' : '&instances=1';   // a CAD file's repeated parts come once (web/cadbuf.js); ?instances=0 has every body written out
 let sources = [];   // what each open file loaded as: [{name, cad, buffer}] (CAD tessellated), for Share to web and project files
 let lights = [];   // a glTF's lamps (KHR_lights_punctual), file frame: {pos, dir, color, cos: [outer, inner]}, for the Metal render
 
@@ -232,7 +234,7 @@ function clearModel() {
   // numbers (bakeRot): put them back in the file's frame, or the reload turns them a second time.
   if (rot.w < 1 - 1e-9 && attachedParts.size) {
     const back = new THREE.Matrix4().makeRotationFromQuaternion(rot).invert();
-    for (const m of model.children) for (const g of [m.geometry, m.userData.edges?.geometry]) g?.applyMatrix4(back);
+    moveRest(model.children, back);
   }
   for (const g of [model, edges]) {
     for (const o of g.children) { o.geometry?.dispose(); o.userData.sil?.line?.geometry.dispose(); if (o.material !== edgeMaterial) for (const x of [].concat(o.material ?? [])) x.dispose?.(); }
@@ -249,21 +251,6 @@ function clearModel() {
   selected.clear(); treeRoot = null;
   $('#bodies').replaceChildren(); $('#bodies').hidden = true;
   $('#explode').value = 0;
-}
-
-/** The triangles of one body as their own geometry (vertices compacted so its bounding box is its own). */
-function subGeometry(pos, idx, first, count, nrm = null) {
-  const map = new Map(); const outIdx = new Uint32Array(count * 3); const outPos = [], outNrm = [];
-  for (let i = 0; i < count * 3; i++) {
-    const v = idx[first * 3 + i];
-    let j = map.get(v);
-    if (j === undefined) {
-      j = map.size; map.set(v, j); outPos.push(pos[3 * v], pos[3 * v + 1], pos[3 * v + 2]);
-      if (nrm) outNrm.push(nrm[3 * v], nrm[3 * v + 1], nrm[3 * v + 2]);
-    }
-    outIdx[i] = j;
-  }
-  return { pos: Float32Array.from(outPos), idx: outIdx, nrm: nrm ? Float32Array.from(outNrm) : null };
 }
 
 /**
@@ -326,10 +313,29 @@ function rightSideOut(geo) {
   if (nr && agree < 0) for (let i = 0; i < nr.count; i++) nr.setXYZ(i, -nr.getX(i), -nr.getY(i), -nr.getZ(i));
 }
 
-function addMesh(geo, { edgeLines, faces, flat = false, name = '', file = '', path = [], color = null, pbr = null, groups = null, material = '', opacity = 1, map = null, clear = null, glow = 0, soft = 0 } = {}) {
-  rightSideOut(geo);
+// REPEATED PARTS (web/cadbuf.js has the whole of it): a body with userData.home draws the first one's geometry from its own
+// place. Its matrix is its pose (position, quaternion, as for every body) × home.
+function homed(o, home) { o.userData.home = home; o.updateMatrix = updateHomed; return o; }
+function updateHomed() { THREE.Object3D.prototype.updateMatrix.call(this); this.matrix.multiply(this.userData.home); }
+/** A body's box where it is now (exploded, jointed, moved): its rest box under its pose. */
+function boxNow(m) { m.updateWorldMatrix(false, false); return restBox(m).clone().applyMatrix4(fromRest(m)); }
+const modelBox = () => model.children.reduce((b, m) => b.union(boxNow(m)), new THREE.Box3());
+/** Move these bodies' rest place by M (a turn of the model): each geometry once, and a repeated part's home about it. Returns the geometries. */
+function moveRest(ms, M, before) {
+  const back = M.clone().invert(), seen = new Set();
+  for (const m of ms) {
+    for (const g of [m.geometry, m.userData.edges?.geometry]) { if (!g || seen.has(g)) continue; seen.add(g); before?.(g); g.applyMatrix4(M); }
+    if (m.userData.home) { m.userData.home.premultiply(M).multiply(back); m.userData.restBox = null; }
+  }
+  return seen;
+}
+const edgeGeos = new WeakMap();   // a body's edge lines → their geometry: a repeated part's lines are the first one's array, so one geometry draws them all
+
+function addMesh(geo, { edgeLines, faces, flat = false, name = '', file = '', path = [], color = null, pbr = null, groups = null, material = '', opacity = 1, map = null, clear = null, glow = 0, soft = 0, home = null } = {}) {
+  if (!home) rightSideOut(geo);   // a repeated part: the first one has turned the geometry they share
   if (!geo.getAttribute('normal')) geo.computeVertexNormals();
   const m = new THREE.Mesh(geo);
+  if (home) homed(m, home);
   m.raycast = bodyRaycast;
   m.userData.flat = flat;
   m.userData.file = file;
@@ -355,11 +361,12 @@ function addMesh(geo, { edgeLines, faces, flat = false, name = '', file = '', pa
   // ponytail: no edge LOD — a budget cut-off, add decimation if assemblies need outlines.
   const tris = (geo.index ? geo.index.count : geo.getAttribute('position').count) / 3;
   const at = geo.getAttribute('position'), plain = at.array instanceof Float32Array && !at.isInterleavedBufferAttribute && !at.normalized && at.itemSize === 3;   // creaseEdges reads the numbers themselves
-  const lines = edgeLines ?? (tris >= 1_000_000 ? null : plain ? creaseEdges(at.array, geo.index?.array ?? null, 25) : new THREE.EdgesGeometry(geo, 25).getAttribute('position').array);
+  const lines = home ? edgeLines : edgeLines ?? (tris >= 1_000_000 ? null : plain ? creaseEdges(at.array, geo.index?.array ?? null, 25) : new THREE.EdgesGeometry(geo, 25).getAttribute('position').array);
   if (lines?.length) {
-    const eg = new THREE.BufferGeometry();
-    eg.setAttribute('position', new THREE.BufferAttribute(lines, 3));
+    let eg = edgeGeos.get(lines);
+    if (!eg) { eg = new THREE.BufferGeometry(); eg.setAttribute('position', new THREE.BufferAttribute(lines, 3)); edgeGeos.set(lines, eg); }
     const l = new THREE.LineSegments(eg, edgeMaterial);
+    if (home) homed(l, home);
     l.renderOrder = 1;
     edges.add(l);
     m.userData.edges = l;
@@ -389,6 +396,7 @@ const movers = () => model.children.filter((m) => !m.userData.carrier);   // the
 /** Move a part that has just been read to where its document attaches it ({at: mm, rot: degrees about x, then y, then z}). */
 function placePart(p, { at = [0, 0, 0], rot = [0, 0, 0] }) {
   const m = new THREE.Matrix4().compose(new THREE.Vector3(...at), new THREE.Quaternion().setFromEuler(new THREE.Euler(...rot.map((d) => d * Math.PI / 180), 'ZYX')), new THREE.Vector3(1, 1, 1));
+  if (p.home) { p.home.premultiply(m).multiply(m.clone().invert()); return; }   // a repeated part: its geometry and its lines are the first one's, and move with that one
   for (const k of ['position', 'normal']) { const a = p.geo?.getAttribute(k); if (a && !a.isInterleavedBufferAttribute) a.array = a.array.slice(); }   // a mesh file's numbers can be the file's own bytes, which Share and Save keep as read
   p.geo?.applyMatrix4(m);
   for (const a of [p.lines, p.edgeLines]) if (a) new THREE.BufferAttribute(a, 3).applyMatrix4(m);
@@ -475,7 +483,7 @@ function listBodies() {
   // A body a later file repeats (the leg file opened over the bench that already holds the leg) would
   // draw twice in the same place and fight triangle by triangle: the same box to a micron → untick it.
   // (Not the vertex count: the standalone leg tessellates to 4041 vertices, the one in the bench to 3629.)
-  const sig = (m) => { const b = m.geometry.boundingBox ?? (m.geometry.computeBoundingBox(), m.geometry.boundingBox); return [...b.min.toArray(), ...b.max.toArray()].map((v) => +v.toFixed(3)).join(); };
+  const sig = (m) => { const b = restBox(m); return [...b.min.toArray(), ...b.max.toArray()].map((v) => +v.toFixed(3)).join(); };
   // A body of the cells that an attached file draws in full (its `replaces` words): unticked, kept for the checks. Before the repeats, so the file's own body is not unticked as a repeat of its stand-in.
   for (const m of model.children) {
     const r = m.isMesh && !m.userData.dup && replaced.find((r) => r.file !== m.userData.file && r.words.some((w) => m.userData.name.toLowerCase().includes(w)));
@@ -740,7 +748,7 @@ function resolveForJoints() {
   solveTimer = setTimeout(() => { try { solveExplode(); say('explode re-solved from the joints'); } catch {} }, 250);
 }
 // For a headless drive or a console: what the solver decided.
-window.cadgangExplode = () => (solveDue?.(), model.children).map((m) => ({ name: m.userData.name, offset: m.userData.offset?.toArray().map((v) => +v.toFixed(2)), rides: m.userData.parent?.userData.name ?? null, stage: m.userData.stage ?? 0, axis: m.userData.axis ?? null, pull: m.userData.pull == null ? null : +m.userData.pull.toFixed(2), fixStage: m.userData.fixStage ?? null, at: m.position.toArray().map((v) => +v.toFixed(1)), box: (({ min, max }) => [...min.toArray(), ...max.toArray()].map((v) => +v.toFixed(1)))(new THREE.Box3().setFromObject(m)) }));
+window.cadgangExplode = () => (solveDue?.(), model.children).map((m) => ({ name: m.userData.name, offset: m.userData.offset?.toArray().map((v) => +v.toFixed(2)), rides: m.userData.parent?.userData.name ?? null, stage: m.userData.stage ?? 0, axis: m.userData.axis ?? null, pull: m.userData.pull == null ? null : +m.userData.pull.toFixed(2), fixStage: m.userData.fixStage ?? null, at: m.position.toArray().map((v) => +v.toFixed(1)), box: (({ min, max }) => [...min.toArray(), ...max.toArray()].map((v) => +v.toFixed(1)))(boxNow(m)) }));
 /** Body ticks in model order (a group tree renders them out of order). */
 const bodyBoxes = () => { const by = new Map([...$('#bodies').querySelectorAll('input.body-cb')].map((cb) => [cb._body, cb])); return model.children.map((m) => by.get(m)).filter(Boolean); };
 /** Ticks follow the bodies: a group is ticked when all of it shows, half when some does. */
@@ -748,10 +756,12 @@ const bodyBoxes = () => { const by = new Map([...$('#bodies').querySelectorAll('
 function volumeOf(m) {
   if (m.userData.vol != null) return m.userData.vol;
   const g = m.geometry, P = g.getAttribute('position'), I = g.index, n = I ? I.count : P.count;
+  const rest = atRest(m), A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3();   // where the body is: an open shell's guess depends on it
   let v = 0;
   for (let t = 0; t < n; t += 3) {
     const a = I ? I.getX(t) : t, b = I ? I.getX(t + 1) : t + 1, c = I ? I.getX(t + 2) : t + 2;
-    const ax = P.getX(a), ay = P.getY(a), az = P.getZ(a), bx = P.getX(b), by = P.getY(b), bz = P.getZ(b), cx = P.getX(c), cy = P.getY(c), cz = P.getZ(c);
+    rest(A.fromBufferAttribute(P, a)); rest(B.fromBufferAttribute(P, b)); rest(C.fromBufferAttribute(P, c));
+    const ax = A.x, ay = A.y, az = A.z, bx = B.x, by = B.y, bz = B.z, cx = C.x, cy = C.y, cz = C.z;
     v += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
   }
   return (m.userData.vol = Math.abs(v) / 6);
@@ -849,7 +859,7 @@ function setBodyVisible(m, on) {
 /** Show only these bodies, and turn the view about them: the orbit's centre moves to what is left on screen (where they are now, exploded or not). */
 function isolate(members) {
   for (const o of model.children) setBodyVisible(o, members.includes(o));
-  const b = new THREE.Box3(); for (const m of members) b.expandByObject(m);
+  const b = new THREE.Box3(); for (const m of members) b.union(boxNow(m));
   if (!b.isEmpty()) { b.getCenter(orbit.target); rerender(); }
 }
 
@@ -900,19 +910,19 @@ function selectBodies(list, mode = 'set', g = null) {
 // (`crossing`), any part with a vertex in it, as in a CAD "crossing" select.
 function bodiesInWindow(x0, y0, x1, y1, crossing = false) {
   const r = renderer.domElement.getBoundingClientRect(), out = [], v = new THREE.Vector3(), [lx, hx] = [Math.min(x0, x1), Math.max(x0, x1)], [ly, hy] = [Math.min(y0, y1), Math.max(y0, y1)];
-  const at = (m, x, y, z) => { v.set(x, y, z).applyMatrix4(m.matrixWorld).project(camera); const px = r.left + ((v.x + 1) / 2) * r.width, py = r.top + ((1 - v.y) / 2) * r.height; return v.z < 1 && px >= lx && px <= hx && py >= ly && py <= hy; };
+  const at = (M, x, y, z) => { v.set(x, y, z).applyMatrix4(M).project(camera); const px = r.left + ((v.x + 1) / 2) * r.width, py = r.top + ((1 - v.y) / 2) * r.height; return v.z < 1 && px >= lx && px <= hx && py >= ly && py <= hy; };
   camera.updateMatrixWorld();
   for (const m of model.children) {
     if (!m.visible) continue;
     m.updateMatrixWorld(true);
     if (crossing) {
       const pos = m.geometry.getAttribute('position'), step = Math.max(1, Math.floor(pos.count / 600));
-      for (let i = 0; i < pos.count; i += step) if (at(m, pos.getX(i), pos.getY(i), pos.getZ(i))) { out.push(m); break; }
+      for (let i = 0; i < pos.count; i += step) if (at(m.matrixWorld, pos.getX(i), pos.getY(i), pos.getZ(i))) { out.push(m); break; }
       continue;
     }
-    const b = m.geometry.boundingBox ?? (m.geometry.computeBoundingBox(), m.geometry.boundingBox);
+    const b = restBox(m), M = fromRest(m);
     let inside = true;
-    for (let i = 0; i < 8 && inside; i++) inside = at(m, i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z);
+    for (let i = 0; i < 8 && inside; i++) inside = at(M, i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z);
     if (inside) out.push(m);
   }
   return out;
@@ -1180,7 +1190,7 @@ function explodeVec(m) {
   const o = m.userData.offset ?? new THREE.Vector3();
   const a = m.userData.axis;
   if (!a) return o.clone();
-  const len = Math.max(o.length(), m.geometry.boundingBox?.getSize(new THREE.Vector3()).length() ?? 0);
+  const len = Math.max(o.length(), restBox(m).getSize(new THREE.Vector3()).length());
   if (Array.isArray(a)) return new THREE.Vector3().fromArray(a).normalize().multiplyScalar(len);
   return new THREE.Vector3().setComponent('xyz'.indexOf(a[1]), a[0] === '-' ? -len : len);
 }
@@ -1218,7 +1228,7 @@ function setPartAxis(m, n) {
   say(`${nameOf(m)} explodes along (${m.userData.axis.map((v) => v.toFixed(2)).join(', ')})`);
 }
 // Does the vector move the body at all? The base part's radial offset is a rounding away from zero.
-const moves = (m, v) => v.length() > 0.01 * (m.geometry.boundingBox?.getSize(new THREE.Vector3()).length() ?? 1);
+const moves = (m, v) => v.length() > 0.01 * restBox(m).getSize(new THREE.Vector3()).length();
 // Stages (the solver's order of removal): a part waits for what stands in its way, so the slider's first stretch moves the
 // outer parts and the next the ones under them. Part of stage s of S has its own slice of the slider.
 // A stage saved with the file's explode edits (parts[key].stage, e.g. an assembly order written by a CAD script) beats the
@@ -1314,7 +1324,7 @@ function loadParts() {
  * A part moved with the triad keeps that as its placement, userData.place = { t, q }: turned by q about its
  * own centre, then moved by t, before any explode or joint. The matrix that does it, in the model's frame.
  */
-const restCentre = (m) => (m.geometry.boundingBox ?? (m.geometry.computeBoundingBox(), m.geometry.boundingBox)).getCenter(new THREE.Vector3());
+const restCentre = (m) => restBox(m).getCenter(new THREE.Vector3());
 function placeMatrix(m) {
   const pl = m.userData.place;
   if (!pl) return new THREE.Matrix4();
@@ -1389,7 +1399,7 @@ let lastJoint = null;   // the joint last made or driven: its limits stay up in 
 function limitFrame(j, m, F, base, size) {   // the joint's axis now, and for a turn the arm its angle 0 points along
   const o = new THREE.Vector3(...j.origin).applyMatrix4(F).add(base), n = new THREE.Vector3(...j.axis).transformDirection(F).normalize();
   if (LIMITED[j.type] !== 'ang') return { o, n };
-  const c = m.geometry.boundingBox.getCenter(new THREE.Vector3());
+  const c = restCentre(m);
   if (j.align) c.applyMatrix4(new THREE.Matrix4().fromArray(j.align));
   const arm = c.applyMatrix4(F).add(base).sub(o); arm.addScaledVector(n, -arm.dot(n));
   const r = Math.max(arm.length(), size * 0.06);
@@ -1416,7 +1426,7 @@ function drawJointLinks() {
   if (!shown.length) return;
   const size = bbox ? bbox.getSize(new THREE.Vector3()).length() : 100;
   const mat = () => Object.assign(new THREE.LineDashedMaterial({ color: 0xd11d1d, dashSize: size * 0.012, gapSize: size * 0.008, depthTest: false, transparent: true }));
-  const centre = (m) => new THREE.Box3().setFromObject(m).getCenter(new THREE.Vector3());
+  const centre = (m) => boxNow(m).getCenter(new THREE.Vector3());
   for (const j of shown) {
     const m = bodyOfKey(j.body), p = j.parent && bodyOfKey(j.parent);
     if (!m) continue;
@@ -1495,12 +1505,10 @@ function bakeRot(q) {
   endSoft();   // the cloth session maps the solver to the old turn: the next pull starts one from the cloth as it lies
   const d = q.clone().multiply(rot.clone().invert());
   const M = new THREE.Matrix4().makeRotationFromQuaternion(d);
+  for (const g of moveRest(model.children, M, (g) => {
+    for (const a of [g.attributes.position, g.attributes.normal]) if (a && sources.some((f) => f.buffer === a.array.buffer)) a.array = a.array.slice();   // never turn the bytes Share to web and project files send
+  })) g.computeBoundingBox();
   for (const m of model.children) {
-    for (const g of [m.geometry, m.userData.edges?.geometry]) {
-      if (!g) continue;
-      for (const a of [g.attributes.position, g.attributes.normal]) if (a && sources.some((f) => f.buffer === a.array.buffer)) a.array = a.array.slice();   // never turn the bytes Share to web and project files send
-      g.applyMatrix4(M); g.computeBoundingBox();
-    }
     delete m.geometry.boundsTree;   // its ray tree answers for the old pose: rebuilt on the next ray
     if (m.userData.sil?.line) { m.remove(m.userData.sil.line); m.userData.sil.line.geometry.dispose(); }
     delete m.userData.sil;          // the silhouette candidates were in the old pose too
@@ -1509,7 +1517,7 @@ function bakeRot(q) {
     if (m.userData.place) { m.userData.place.t.applyQuaternion(d); m.userData.place.q.premultiply(d).multiply(d.clone().invert()); }   // and so does a triad placement
   }
   rot.copy(q);
-  bbox = new THREE.Box3(); for (const m of model.children) bbox.union(m.geometry.boundingBox);
+  bbox = new THREE.Box3(); for (const m of model.children) bbox.union(restBox(m));
   placeGrid(); scaleRef.place(); setupSection(); applyExplode(); planes.render();
   return d;
 }
@@ -1553,7 +1561,7 @@ function setExplode(v) { if (ui.mode === 'joint') setMode('explode'); $('#explod
 $('#resetBtn').addEventListener('click', () => { for (const m of model.children) { m.userData.axis = undefined; m.userData.pull = undefined; m.userData.exTo = undefined; } applyExplode(); say('explode positions reset'); });
 
 function finishLoad(name, ms, keep = false) {
-  const box = new THREE.Box3().setFromObject(model);
+  const box = modelBox();
   if (box.isEmpty()) { say(`${name}: nothing to show`, true); return; }
   bbox = box;
   measure.clear();
@@ -1718,8 +1726,8 @@ function fit(only = null) {   // only: a box to fit instead (COMPARE frames a ch
   if (!bbox) return;
   const b = only?.isBox3 ? only.clone() : new THREE.Box3();   // what is on screen now, exploded or not
   if (!only?.isBox3) {
-    for (const m of selected.size ? selected : model.children.filter((o) => o.visible)) b.expandByObject(m);
-    if (b.isEmpty()) b.setFromObject(model);
+    for (const m of selected.size ? selected : model.children.filter((o) => o.visible)) b.union(boxNow(m));
+    if (b.isEmpty()) b.copy(modelBox());
     const ref = scaleRef.box(); if (ref) b.union(ref);   // and the thing beside it for scale
   }
   b.getCenter(orbit.target);
@@ -1819,9 +1827,9 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     const { h, a } = jointFaceAt(e) ?? {};
     axisArrow.visible = !!a;
     if (a) {   // the axis it would take, drawn where the face's own frame puts it
-      const len = 0.35 * (h.body.geometry.boundingBox?.getSize(new THREE.Vector3()).length() || 10);
-      axisArrow.position.copy(a.origin).applyMatrix4(h.body.matrixWorld);
-      axisArrow.setDirection(a.axis.clone().transformDirection(h.body.matrixWorld)); axisArrow.setLength(len, len * 0.25, len * 0.12);
+      const len = 0.35 * (restBox(h.body).getSize(new THREE.Vector3()).length() || 10), W = fromRest(h.body);   // the axis is in the part's rest frame
+      axisArrow.position.copy(a.origin).applyMatrix4(W);
+      axisArrow.setDirection(a.axis.clone().transformDirection(W)); axisArrow.setLength(len, len * 0.25, len * 0.12);
       axisRing.scale.setScalar(len * 0.08);
     }
     return;
@@ -1830,7 +1838,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     const h = faceAt(e);
     axisArrow.visible = !!h;
     if (h) {
-      const len = 0.35 * (pickAxis.m.geometry.boundingBox?.getSize(new THREE.Vector3()).length() || 10);
+      const len = 0.35 * (restBox(pickAxis.m).getSize(new THREE.Vector3()).length() || 10);
       axisArrow.position.copy(h.point); axisArrow.setDirection(h.normal); axisArrow.setLength(len, len * 0.25, len * 0.12);
       axisRing.scale.setScalar(len * 0.08);
     }
@@ -2034,7 +2042,7 @@ function removeJoint(j) { joints = joints.filter((x) => x !== j); renderJoints()
 function addJoint(m, type, a, parent = null, align = null) {
   const key = bodyKeys().get(m), first = jointsOf(key)[0];
   const parentKey = first ? first.parent : parent ? bodyKeys().get(parent) : null;   // a stacked joint rides on the first: same parent
-  const centre = m.geometry.boundingBox.getCenter(new THREE.Vector3());
+  const centre = restCentre(m);
   const j = normalizeJoint({
     id: jointId(), type, body: key, parent: parentKey,
     name: `${JOINT_LABEL[type]} · ${nameOf(m)}${parent ? ` on ${nameOf(parent)}` : ''}`,
@@ -2072,8 +2080,8 @@ function jointFaceAt(e) {
   if (!h) return null;
   let a = faceAxis(h);
   const s = a.kind !== 'sphere' && measure.pointSnapAt(e);
-  if (s && new THREE.Box3().setFromObject(h.body).expandByScalar(1e-3 * (bbox ? bbox.getSize(new THREE.Vector3()).length() : 1)).containsPoint(s.p)) {   // a snap on this part, not one behind it
-    const inv = h.body.matrixWorld.clone().invert(), p = s.p.clone().applyMatrix4(inv);
+  if (s && boxNow(h.body).expandByScalar(1e-3 * (bbox ? bbox.getSize(new THREE.Vector3()).length() : 1)).containsPoint(s.p)) {   // a snap on this part, not one behind it
+    const inv = fromRest(h.body).clone().invert(), p = s.p.clone().applyMatrix4(inv);
     if (s.kind === 'centre') a = { kind: 'cyl', origin: p, axis: s.f.n.clone().transformDirection(inv), radius: s.f.r };
     else if (a.kind === 'cyl') a = { ...a, origin: a.origin.clone().addScaledVector(a.axis, p.clone().sub(a.origin).dot(a.axis)) };
     else a = { ...a, origin: p };
@@ -2115,16 +2123,16 @@ function snapFace(a1, a2) {
 }
 const moved = (a, M) => ({ ...a, origin: a.origin.clone().applyMatrix4(M ?? IDENT), axis: a.axis.clone().transformDirection(M ?? IDENT) });
 let axisMemo = null;   // the last face fitted: the pointer stays on one face for many moves
-function faceAxis(h) {   // { kind, origin, axis, radius? } in the geometry's own (rest) frame
+function faceAxis(h) {   // { kind, origin, axis, radius? } in the body's rest frame
   const m = h.body, f = m.userData.faces?.find((f) => h.faceIndex >= f.first && h.faceIndex < f.first + f.count);
   const turn = rot.toArray().join();
-  if (f && axisMemo?.f === f && axisMemo.turn === turn) return axisMemo.res;
+  if (f && axisMemo?.f === f && axisMemo.m === m && axisMemo.turn === turn) return axisMemo.res;   // the body too: repeated parts share their face ranges
   let res = null;
   if (f) {
-    const pos = m.geometry.getAttribute('position'), ix = m.geometry.index?.array;
+    const pos = m.geometry.getAttribute('position'), ix = m.geometry.index?.array, rest = atRest(m);
     const tris = [], centroid = new THREE.Vector3(), tmp = new THREE.Vector3(), nAvg = new THREE.Vector3(); let area = 0;
     for (let t = f.first; t < f.first + f.count; t++) {
-      const v = (k) => new THREE.Vector3().fromBufferAttribute(pos, ix ? ix[3 * t + k] : 3 * t + k);
+      const v = (k) => rest(new THREE.Vector3().fromBufferAttribute(pos, ix ? ix[3 * t + k] : 3 * t + k));
       const tri = new THREE.Triangle(v(0), v(1), v(2)), ar = tri.getArea();
       if (!ar) continue;
       tris.push(tri); area += ar; centroid.addScaledVector(tri.getMidpoint(tmp), ar); nAvg.addScaledVector(tri.getNormal(tmp), ar);
@@ -2144,9 +2152,9 @@ function faceAxis(h) {   // { kind, origin, axis, radius? } in the geometry's ow
     }
   }
   if (!res) {   // no B-rep face (a mesh): the triangle under the pointer
-    const inv = m.matrixWorld.clone().invert();
+    const inv = fromRest(m).clone().invert();
     res = { kind: 'plane', origin: h.point.clone().applyMatrix4(inv), axis: h.normal.clone().transformDirection(inv) };
-  } else if (f) axisMemo = { f, turn, res };
+  } else if (f) axisMemo = { f, m, turn, res };
   return res;
 }
 // A jointed part follows the pointer: a slider along its axis, the rest by the turn the pointer makes about the axis.
@@ -2442,7 +2450,7 @@ function postBodies() {
   const s = subject, keys = bodyKeys(), r3 = (v) => +v.toFixed(3), r3a = (v) => v.toArray().map(r3);
   const tris = model.children.reduce((n, m) => n + (m.geometry.index ? m.geometry.index.count : m.geometry.getAttribute('position').count) / 3, 0);
   const bodies = model.children.filter((m) => m.isMesh).map((m) => {
-    const b = m.geometry.boundingBox ?? (m.geometry.computeBoundingBox(), m.geometry.boundingBox);
+    const b = restBox(m);
     let round = [];
     if (tris <= 300000) try { round = cylinders(m).filter((c) => c.closed).sort((a, c) => (c.t1 - c.t0) * c.r - (a.t1 - a.t0) * a.r).slice(0, 12).map((c) => ({ origin: r3a(c.c), axis: r3a(c.axis), radius: r3(c.r), length: r3(c.t1 - c.t0) })); } catch {}
     return { key: keys.get(m), name: m.userData.name, ...(m.userData.label ? { label: m.userData.label } : {}), box: [...b.min.toArray(), ...b.max.toArray()].map(r3), cylinders: round };
@@ -2676,34 +2684,28 @@ async function parseMesh(ext, buffer, name, beside = '') {   // beside: where a 
 }
 
 function parseCad(buffer, edges = true) {   // edges: false for a mesh that is only printed
-  const [nPos, nIdx, nFaces, nBodies, nNameBytes, nNrm] = new Uint32Array(buffer, 0, 6);
-  let off = 24;
-  const pos = new Float32Array(buffer, off, nPos); off += nPos * 4;
-  const nrm = nNrm ? new Float32Array(buffer, off, nNrm) : null; off += nNrm * 4;
-  const idx = new Uint32Array(buffer, off, nIdx); off += nIdx * 4;
-  const fr = new Uint32Array(buffer, off, nFaces * 2); off += nFaces * 8;
-  const br = new Uint32Array(buffer, off, nBodies * 2); off += nBodies * 8;
-  const names = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, off, nNameBytes)));
-  const faces = Array.from({ length: nFaces }, (_, i) => ({ first: fr[2 * i], count: fr[2 * i + 1] }));
-  const parts = [];
+  const { pos, nrm, idx, faces: fr, bodies: br, names } = readCad(buffer);
+  const nFaces = fr.length / 2, parts = [];
   // faces and bodies both run in triangle order: walk them together (a filter per body was
   // bodies × faces, 14k × 1M on a PCB export, and the page never came back)
   let fi = 0;
-  for (let b = 0; b < nBodies; b++) {
+  for (const [b, n] of names.entries()) {
+    const said = { name: n.name, path: n.path ?? [], color: n.color ?? null, material: n.material ?? '', opacity: n.opacity ?? 1, rides: n.rides ?? null };
+    // A repeated part: the first one's geometry, lines and faces, from its own place. No triangles of its own came.
+    if (n.of != null) { const p = parts[n.of]; parts.push({ geo: p.geo, edgeLines: p.edgeLines, faces: p.faces, home: new THREE.Matrix4().fromArray(atToMatrix(n.at)), ...said }); continue; }
     const first = br[2 * b], count = br[2 * b + 1];
     const sub = subGeometry(pos, idx, first, count, nrm);
-    while (fi < nFaces && faces[fi].first < first) fi++;
+    while (fi < nFaces && fr[2 * fi] < first) fi++;
     const own = [];
-    for (; fi < nFaces && faces[fi].first < first + count; fi++) own.push({ first: faces[fi].first - first, count: faces[fi].count });
+    for (; fi < nFaces && fr[2 * fi] < first + count; fi++) own.push({ first: fr[2 * fi] - first, count: fr[2 * fi + 1] });
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(sub.pos, 3));
     if (sub.nrm) geo.setAttribute('normal', new THREE.BufferAttribute(sub.nrm, 3));
     geo.setIndex(new THREE.BufferAttribute(sub.idx, 1));
-    const n = typeof names[b] === 'string' ? { name: names[b] } : names[b];   // older servers send bare names
     // A mesh written as a solid (a PCB export's part models: one flat face per triangle) has a border round every
     // triangle; its outline is its creases, as for an STL.
     const faceted = count > 36 && own.length > count * 0.9;
-    parts.push({ geo, edgeLines: !edges ? null : faceted ? creaseEdges(sub.pos, sub.idx, 25) : faceBorderEdges(sub.pos, sub.idx, own), faces: own, name: n.name, path: n.path ?? [], color: n.color ?? null, material: n.material ?? '', opacity: n.opacity ?? 1, rides: n.rides ?? null });
+    parts.push({ geo, edgeLines: !edges ? null : faceted ? creaseEdges(sub.pos, sub.idx, 25) : faceBorderEdges(sub.pos, sub.idx, own), faces: own, ...said });
   }
   return parts;
 }
@@ -2758,7 +2760,7 @@ async function openBuffers(files) {
     say(`loading ${name}…`); progressStart(name); const tf = performance.now();
     try {
       const cad = CAD_EXT.test(name);
-      const buf = cad ? await fetchBuffer(`api/view/tessellate?name=${encodeURIComponent(name)}`, { method: 'POST', body: buffer }) : buffer;
+      const buf = cad ? await fetchBuffer(`api/view/tessellate?name=${encodeURIComponent(name)}${INSTANCES}`, { method: 'POST', body: buffer }) : buffer;
       const parts = cad ? parseCad(buf) : await parseMesh(ext, buf, name);
       if (ticket !== loadTicket) return;   // the newer load owns the progress bar
       sources.push({ name, cad, buffer: buf });
@@ -2822,7 +2824,7 @@ async function openPaths(paths, keep, mine) {
       const cad = !!live || CAD_EXT.test(name);
       if (live) { liveKey = live.session ?? null; for (const a of live.attachments ?? []) { todo.push({ p: a.path, place: a }); attached.add(a.path); if (a.replaces?.length) replaced.push({ file: a.path.split('/').pop(), words: a.replaces.map((w) => w.toLowerCase()) }); } }
       const placeKey = place && JSON.stringify([place.at, place.rot]), had = place && attachedParts.get(p)?.key === placeKey ? attachedParts.get(p) : null;
-      const buf = had?.buf ?? await fetchBuffer(live ? `api/cells/live${live.session ? `?session=${encodeURIComponent(live.session)}` : ''}` : cad ? `api/view/tessellate?${q}` : `api/view/file?${q}`, cad && !live ? { method: 'POST' } : undefined);
+      const buf = had?.buf ?? await fetchBuffer(live ? `api/cells/live${live.session ? `?session=${encodeURIComponent(live.session)}` : ''}` : cad ? `api/view/tessellate?${q}${INSTANCES}` : `api/view/file?${q}`, cad && !live ? { method: 'POST' } : undefined);
       if (!mine()) return;   // a newer open took this window
       const parts = had?.parts ?? (cad ? parseCad(buf) : await parseMesh(name.toLowerCase().split('.').pop(), buf, name, `api/view/file?path=${encodeURIComponent(p.slice(0, p.lastIndexOf('/') + 1))}`));
       if (place && !had) { for (const part of parts) placePart(part, place); attachedParts.set(p, { key: placeKey, buf, parts }); }
@@ -2908,7 +2910,7 @@ async function makeDrawing(spec) {
 $('#defaultBtn').hidden = !window.cadgangDesktop;
 $('#defaultBtn').addEventListener('click', () => window.webkit?.messageHandlers?.cadgang?.postMessage({ cmd: 'defaultApp' }));
 window.cadgangNotify = say;
-window.cadgangBodies = () => model.children.filter((m) => m.isMesh).map((m) => ({ name: m.userData.name, file: m.userData.file, verts: m.geometry.getAttribute('position').count, box: [...m.geometry.boundingBox.min.toArray(), ...m.geometry.boundingBox.max.toArray()].map((v) => +v.toFixed(3)), visible: m.visible }));
+window.cadgangBodies = () => model.children.filter((m) => m.isMesh).map((m) => ({ name: m.userData.name, file: m.userData.file, verts: m.geometry.getAttribute('position').count, box: [...restBox(m).min.toArray(), ...restBox(m).max.toArray()].map((v) => +v.toFixed(3)), visible: m.visible }));
 // For a headless drive: put the camera where a snapshot's {yaw, pitch, dist, target} had it.
 window.cadgangCamera = (c) => { Object.assign(orbit, { yaw: c.yaw ?? orbit.yaw, pitch: c.pitch ?? orbit.pitch, dist: c.dist ?? orbit.dist }); if (c.target) orbit.target.fromArray(c.target); };
 $('#fileInput').addEventListener('change', async (e) => { if (e.target.files.length) { const files = await filesToBuffers(e.target.files); if (!compare.take(files)) openBuffers(files); } e.target.value = ''; });
@@ -3263,7 +3265,7 @@ function syncRender() {
   rt.hidden = [...scene.children, ...model.children.flatMap((m) => [m.userData.cap, ...(m.userData.stencil ?? [])])]
     .filter((o) => o?.visible && o !== model && o !== rt.floor && !o.isLight);
   for (const o of rt.hidden) o.visible = false;
-  const b = new THREE.Box3().setFromObject(model), r = b.getSize(new THREE.Vector3()).length() || 1;
+  const b = modelBox(), r = b.getSize(new THREE.Vector3()).length() || 1;
   rt.floor.scale.setScalar(r * 40);
   rt.floor.material.color.copy(groundColor());
   rt.floor.position.set((b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2, b.min.z - r * 1e-4);
@@ -3330,11 +3332,10 @@ function nativeScene() {
     if (ms.length > 1) for (const gr of g.groups) tri.fill(base + gr.materialIndex, to + gr.start / 3, to + Math.min(gr.start + gr.count, n) / 3);
     else tri.fill(base, to, to + n / 3);
     // a finish's grain is worked out in the body's own millimetres, along its length: the way back from the world (a glTF's metres scaled out), and its longest and middle axes
-    if (!g.boundingBox) g.computeBoundingBox();
-    const size = g.boundingBox.getSize(v).toArray(), bySize = [0, 1, 2].sort((a, b) => size[b] - size[a]), named = nameFinish(m.userData.name)?.axis ?? -1;
+    const size = restBox(m).getSize(v).toArray(), bySize = [0, 1, 2].sort((a, b) => size[b] - size[a]), named = nameFinish(m.userData.name)?.axis ?? -1;
     // the grain's axis and the next: the one the name gives, else the longest side (a print's build direction: the shortest)
     const axes = (grain) => { const a = named >= 0 ? named : bySize[grain === 4 ? 2 : 0]; return a * 4 + bySize.find((b) => b !== a); };
-    const e = inv.copy(m.matrixWorld).invert().elements, sc = Math.cbrt(Math.abs(m.matrixWorld.determinant()));
+    const W = fromRest(m), e = inv.copy(W).invert().elements, sc = Math.cbrt(Math.abs(W.determinant()));   // the body's own millimetres are its rest frame's
     const rows = [0, 1, 2].flatMap((r) => [e[r], e[r + 4], e[r + 8], e[r + 12]].map((x) => x * sc));
     const solid = closedMesh(g) ? base + 1 : 0;   // a closed body says so: the tracer counts its faces to know what a cut point is inside
     for (const mat of ms) { const c = mat.color ?? new THREE.Color(0xb9b8b3); mats.push([c.r, c.g, c.b, mat.metalness ?? 0, mat.roughness ?? 0.5, mat.transmission ?? 0, mat.ior ?? 1.5, mat.map === map ? pic : -1, pic >= 0 || !m.userData.map ? m.userData.glow : 0, mat.userData.grain ?? 0, axes(mat.userData.grain), ...rows, solid]); }
@@ -3468,7 +3469,7 @@ function endPickPlane() { pickPlane = null; renderer.domElement.classList.remove
 const planes = createPlanes({
   THREE, scene, getSubject: () => subject,
   // the bodies where they are now (dragged, exploded): their own boxes, not their overlays
-  getBox: () => { if (!bbox) return null; const b = new THREE.Box3(); for (const m of model.children) { m.updateMatrixWorld(); if (m.geometry.boundingBox) b.union(m.geometry.boundingBox.clone().applyMatrix4(m.matrixWorld)); } return b.isEmpty() ? bbox : b; },
+  getBox: () => { if (!bbox) return null; const b = new THREE.Box3(); for (const m of model.children) { m.updateMatrixWorld(); if (m.geometry.boundingBox) b.union(boxNow(m)); } return b.isEmpty() ? bbox : b; },
   pickFace: (done) => {
     setMeasure(false); const t = $('[data-tool].on')?.dataset.tool; if (t) markup.setTool(t);   // the click is the plane's: no tool in the way
     pickPlane = done; renderer.domElement.classList.add('picking'); say('click a face for the new plane · Esc cancels');
@@ -3559,7 +3560,7 @@ function updateTriad() {
   }
   if (!drag?.triad) {   // held still while it is dragged: the drag reads against where it was pressed
     const b = new THREE.Box3();
-    for (const m of ms) { m.updateMatrixWorld(); b.expandByObject(m); }
+    for (const m of ms) b.union(boxNow(m));
     triad.place(b.getCenter(new THREE.Vector3()));
   }
   triad.frame();
@@ -3885,12 +3886,13 @@ $('#shareCopy').addEventListener('click', () => { copyText($('#shareLink').href)
 // and what a .cadgang project file holds. The header carries the view state (snap()), camera, theme and
 // materials, so unpacking it puts back everything the page was showing.
 function packBundle(extra = {}) {
+  const bytes = sources.map((f) => (f.cad ? flatCad(f.buffer) : f.buffer));   // a repeated part written out in full: the layout every version of the page reads
   const head = new TextEncoder().encode(JSON.stringify({
-    name: $('#fileName').textContent, files: sources.map((f) => ({ name: f.name, cad: f.cad, bytes: f.buffer.byteLength, ...(f.place && { place: f.place }) })),
+    name: $('#fileName').textContent, files: sources.map((f, i) => ({ name: f.name, cad: f.cad, bytes: bytes[i].byteLength, ...(f.place && { place: f.place }) })),
     state: snap(), camera: { yaw: orbit.yaw, pitch: orbit.pitch, dist: orbit.dist, target: orbit.target.toArray() },
     theme: document.documentElement.dataset.bg, ground: ui.ground, light: ui.light, materials: model.children.map(materialOf), subMaterials: model.children.map((m) => m.userData.groups?.map((g) => pickedMaterial(m, g) ?? null) ?? null), ...extra,
   }));
-  return new Blob([new Uint8Array(new Uint32Array([head.length]).buffer), head, ...sources.map((f) => f.buffer)]);
+  return new Blob([new Uint8Array(new Uint32Array([head.length]).buffer), head, ...bytes]);
 }
 let fromBundle = false;
 async function loadBundle(buf, { markupFromServer = false } = {}) {
@@ -4242,8 +4244,9 @@ function stlOf(m, geo = m.geometry) {
   const dv = new DataView(new ArrayBuffer(84 + 50 * n)), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), nm = new THREE.Vector3();
   dv.setUint32(80, n, true);
   m.updateWorldMatrix(true, false);
+  const W = geo === m.geometry ? m.matrixWorld : fromRest(m);   // a mesh made again to print is in the rest frame, whatever the body on screen draws from
   for (let t = 0, o = 84; t < n; t++, o += 50) {
-    a.fromBufferAttribute(p, 3 * t).applyMatrix4(m.matrixWorld); b.fromBufferAttribute(p, 3 * t + 1).applyMatrix4(m.matrixWorld); c.fromBufferAttribute(p, 3 * t + 2).applyMatrix4(m.matrixWorld);
+    a.fromBufferAttribute(p, 3 * t).applyMatrix4(W); b.fromBufferAttribute(p, 3 * t + 1).applyMatrix4(W); c.fromBufferAttribute(p, 3 * t + 2).applyMatrix4(W);
     THREE.Triangle.getNormal(a, b, c, nm);
     [nm, a, b, c].forEach((v, k) => { dv.setFloat32(o + 12 * k, v.x, true); dv.setFloat32(o + 12 * k + 4, v.y, true); dv.setFloat32(o + 12 * k + 8, v.z, true); });
   }
@@ -4274,7 +4277,7 @@ async function sendToSlicer(bodies) {
     try {
       say(`meshing ${file} to print…`);
       const back = new THREE.Matrix4().makeRotationFromQuaternion(rot.clone().invert());   // the file's own frame: the importer's deflection is a share of the box it measures there
-      const size = all.reduce((b, m) => b.union(m.geometry.boundingBox.clone().applyMatrix4(back)), new THREE.Box3()).getSize(new THREE.Vector3());
+      const size = all.reduce((b, m) => b.union(restBox(m).clone().applyMatrix4(back)), new THREE.Box3()).getSize(new THREE.Vector3());
       const parts = parseCad(await fetchBuffer(`api/view/tessellate?path=${encodeURIComponent(p)}&deflection=${(3 * PRINT_MM / (size.x + size.y + size.z)).toPrecision(2)}&angular=${PRINT_RAD}`, { method: 'POST' }), false);
       if (parts.length === all.length && parts.every((q, i) => !q.name || q.name === all[i].userData.name))
         all.forEach((m, i) => { rightSideOut(parts[i].geo); (fine ??= new Map()).set(m, parts[i].geo.applyQuaternion(rot)); });

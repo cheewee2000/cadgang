@@ -187,14 +187,16 @@ function insetGeometry(geo, tol) {
  * parts) are not tested. Add both if a real assembly misses a crash.
  */
 export function sweepJoints(meshes, joints, { steps = 36, gap = 0, tol = 0, only = null, size = 100 } = {}) {
-  const bvh = new Map();
+  const bvh = new Map(), trees = new Map();   // trees: by geometry, which repeated parts share (web/cadbuf.js)
   for (const [k, m] of meshes) {
+    if (trees.has(m.geometry)) { bvh.set(k, trees.get(m.geometry)); continue; }
     m.geometry.computeBoundingBox();
     // the still side's own BVH, and the moving side's (pulled in by tol). Tested pair by pair with bvhcast:
     // three-mesh-bvh 0.8.3's intersectsGeometry read crashes no triangle pair has (with no BVH on the other side,
     // at every step; with one, on faces sliding flush), and bvhcast agrees with testing every triangle by hand.
     m.geometry.boundsTree = new MeshBVH(m.geometry, { indirect: true });
     bvh.set(k, { still: m.geometry.boundsTree, moving: tol > 0 ? new MeshBVH(insetGeometry(m.geometry, tol), { indirect: true }) : m.geometry.boundsTree });
+    trees.set(m.geometry, bvh.get(k));
   }
   const boxAt = (k, M) => meshes.get(k).geometry.boundingBox.clone().applyMatrix4(M).expandByScalar(gap / 2);
   const out = [];
@@ -204,7 +206,8 @@ export function sweepJoints(meshes, joints, { steps = 36, gap = 0, tol = 0, only
     const vals = Array.from({ length: steps + 1 }, (_, i) => +(lo + ((hi - lo) * i) / steps).toFixed(4));
     const poses = vals.map((v) => solvePoses(joints.map((x) => (x === j ? { ...x, value: v } : x))));
     const keys = [...meshes.keys()], I = new THREE.Matrix4();
-    const at = (P, k) => P.get(k) ?? I;
+    // where body k's geometry stands: its pose, over its home when it is a repeated part drawing the first one's geometry
+    const at = (P, k) => { const M = P.get(k) ?? I, H = meshes.get(k).userData.home; return H ? M.clone().multiply(H) : M; };
     const carried = new Set([j.body]);   // the joint's part and every part riding on it: a range of one value (min = max) moves nothing, yet sits somewhere
     for (let grew = true; grew;) { grew = false; for (const x of joints) if (x.parent && carried.has(x.parent) && !carried.has(x.body)) { carried.add(x.body); grew = true; } }
     const moving = keys.filter((k) => carried.has(k));
