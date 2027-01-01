@@ -547,6 +547,8 @@ export function cellsRouter(doc, rootDir, { project = {} } = {}) {
    * is not kept waiting for the whole sweep; an edit ends it. ?seconds (60) caps it, read between nudges.
    */
   async function outcome(document, target, base = null) {
+    // The holds are taken and let go with the build lock in hand, and must stay so: a trial is not synchronous (evaluateCellsSettled
+    // gives the loop a turn per cell once the heap is past its room), and kernel work let in before the restore would lose what it kept.
     const release = await acquireBuild(), scope = beginBrepScope(), held = base ? [holdMemos(), holdMeshes()] : [], telling = progress.fn;
     if (base) progress.fn = null;   // a trial lights no cell in the pane and drafts no mesh into the window
     try {
