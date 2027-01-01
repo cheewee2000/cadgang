@@ -2,7 +2,7 @@
 // move below the top of the stock.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readDrawing, describeDrawing, planJob, writeGcode, previewDxf, cuttingMinutes } from '../src/core/gcode.js';
+import { readDrawing, describeDrawing, planJob, writeGcode, previewDxf, cuttingMinutes, fitArcs } from '../src/core/gcode.js';
 
 const LINE = (a, b, c, d, layer = '0') => ['0', 'LINE', '8', layer, '10', a, '20', b, '30', 0, '11', c, '21', d, '31', 0];
 const CIRCLE = (x, y, r, layer = '0') => ['0', 'CIRCLE', '8', layer, '10', x, '20', y, '30', 0, '40', r];
@@ -151,4 +151,39 @@ test('gcode: a part nested in another part\'s window is cut before the window fr
   for (const m of job.moves) { if (m.g === 0) { if (cur) widths.push(Math.round(cur.max - cur.min)); cur = null; continue; } cur ??= { min: Infinity, max: -Infinity }; cur.min = Math.min(cur.min, m.x); cur.max = Math.max(cur.max, m.x); }
   if (cur) widths.push(Math.round(cur.max - cur.min));
   assert.deepEqual(widths.filter((w, i) => w !== widths[i - 1]), [43, 57, 103], 'the 40 part, then the 60 window, then the outside');
+});
+
+test('gcode: a big circle is read as lines that stand no more than 0.005 mm off it', () => {
+  const [ring] = readDrawing(dxf([...CIRCLE(0, 0, 300)])).layers[0].paths;
+  const off = ring.pts.map((p, i) => { const q = ring.pts[(i + 1) % ring.pts.length]; return 300 - Math.hypot((p[0] + q[0]) / 2, (p[1] + q[1]) / 2); });
+  assert.ok(Math.max(...off) <= 0.0051, `the furthest a line stands off the circle: ${Math.max(...off)}`);   // it was 0.29 mm at 72 lines
+});
+
+test('gcode: arcs are off unless asked for; asked for, a round cut is G2/G3 about its true centre and the file is shorter', () => {
+  const job = planJob(readDrawing(PLATE), BASE);
+  const lines = writeGcode(job, BASE).split('\n'), arcs = writeGcode(job, { ...BASE, arcs: true }).split('\n');
+  assert.ok(!lines.some((l) => /^G[23] |G91\.1/.test(l)), 'lines only by default');
+  assert.ok(arcs.includes('G91.1 (arcs: I and J are measured from the start of the arc)'));
+  assert.ok(arcs.length < lines.length / 3, `${arcs.length} lines against ${lines.length}`);
+  // Run the file as a controller would: each arc's start and end the same distance from its centre (GRBL refuses over 0.005 mm).
+  const at = { X: 0, Y: 0 }, holes = [];
+  for (const l of arcs) {
+    const w = Object.fromEntries([...l.matchAll(/([XYIJ])(-?[\d.]+)/g)].map((m) => [m[1], +m[2]]));
+    if (/^G[23] /.test(l)) {
+      const c = [at.X + w.I, at.Y + w.J], r0 = Math.hypot(at.X - c[0], at.Y - c[1]), r1 = Math.hypot(w.X - c[0], w.Y - c[1]);
+      assert.ok(Math.abs(r0 - r1) < 0.005, `${l}: ${r0} at its start, ${r1} at its end`);
+      if (Math.hypot(c[0] - 20, c[1] - 25) < 0.01) holes.push([l.slice(0, 2), r0]);
+    }
+    if (/^G[0-3] /.test(l)) Object.assign(at, 'X' in w && { X: w.X }, 'Y' in w && { Y: w.Y });
+  }
+  assert.ok(holes.length >= 2 && holes.every(([g, r]) => g === 'G2' && Math.abs(r - 2) < 0.01), 'the 10 mm hole: clockwise arcs on a 2 mm radius');
+});
+
+test('gcode: a polygon drawn as a polygon is not rounded into an arc', () => {
+  const ngon = (n, r) => Array.from({ length: n + 1 }, (_, k) => [r * Math.cos(2 * Math.PI * k / n), r * Math.sin(2 * Math.PI * k / n)]);
+  assert.deepEqual(fitArcs(ngon(6, 20)), []);
+  assert.deepEqual(fitArcs(ngon(72, 300)), []);   // 0.29 mm off the circle: not an arc
+  const fine = fitArcs(ngon(720, 20));
+  assert.ok(fine.length >= 2 && fine.every((a) => Math.hypot(a.cx, a.cy) < 1e-6 && !a.cw), 'a fine one is: anticlockwise, about 0,0, in half turns or less');
+  assert.equal(fine.at(-1).to, 720);
 });

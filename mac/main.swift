@@ -251,7 +251,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         guard let body = m.body as? [String: Any], let cmd = body["cmd"] as? String else { return }
         if cmd == "defaultApp" { makeDefaultViewer() }
-        if cmd == "recent", let list = body["list"] as? [[String]] { UserDefaults.standard.set(list, forKey: Self.RECENT) }   // the page's RECENT list, mirrored for the File menu
+        if cmd == "recent", let list = body["list"] as? [[String]] { UserDefaults.standard.set(list, forKey: Self.RECENT); UserDefaults.standard.set(body["titles"] as? [String] ?? [], forKey: Self.RECENT + ".titles") }   // the page's RECENT list, mirrored for the File menu
         if cmd == "raise", let w = m.webView { w.window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }   // the window that already has the file asked for
         if cmd.hasPrefix("render"), let w = m.webView as? DropWebView { render(cmd, body, in: w) }
         // Full scale: how many millimetres a point of this window's screen is, by the display's own word (0 when it has none).
@@ -348,8 +348,9 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let list = (UserDefaults.standard.array(forKey: Self.RECENT) as? [[String]]) ?? []
-        for paths in list {
-            let item = NSMenuItem(title: paths.map { ($0 as NSString).lastPathComponent }.joined(separator: " + "), action: #selector(openRecent(_:)), keyEquivalent: "")
+        let titles = UserDefaults.standard.stringArray(forKey: Self.RECENT + ".titles") ?? []   // the page's names (web/recent.js)
+        for (i, paths) in list.enumerated() {
+            let item = NSMenuItem(title: titles.count == list.count ? titles[i] : paths.map { ($0 as NSString).lastPathComponent }.joined(separator: " + "), action: #selector(openRecent(_:)), keyEquivalent: "")
             item.representedObject = paths
             item.toolTip = paths.joined(separator: "\n")
             menu.addItem(item)

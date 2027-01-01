@@ -149,22 +149,24 @@ export function compileCell(code, { id = 'cell', timeoutMs = RUN_TIMEOUT_MS } = 
     id,
     params: normalizeParams(carrier.params, id),
     logs,
-    run(api) {
+    run(api, ms = timeoutMs) {   // ms: the dry run (cellapi.js) gives itself a fraction of the budget
       // Compiled cells are cached and re-run on every parameter change, so the
       // log buffer belongs to the run, not to the compilation.
       logs.length = 0;
       context[ARGS] = api;
       try {
-        return call.runInContext(context, { timeout: timeoutMs });
+        return call.runInContext(context, { timeout: ms });
       } catch (err) {
         if (err instanceof GraphError) throw err;
         if (/Script execution timed out/i.test(err.message)) {
-          throw new GraphError(`Cell '${id}' ran longer than ${timeoutMs}ms and was stopped`);
+          throw new GraphError(`Cell '${id}' ran longer than ${ms}ms and was stopped`);
         }
         if (err.code === 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG' || /dynamic import callback/i.test(err.message)) {
           throw new GraphError(`Cell '${id}': import() is not available in a cell program — the API is passed in as arguments`);
         }
-        throw new GraphError(`Cell '${id}' threw: ${err.message}`);
+        // the line of the program the error came up through: its own, or the one that called the op that threw
+        const line = parseInt(String(err.stack).split(`${filename}:`)[1], 10);
+        throw new GraphError(`Cell '${id}' threw: ${err.message}${line ? ` (line ${line})` : ''}`);
       } finally {
         context[ARGS] = undefined;
       }
