@@ -105,6 +105,7 @@ export const TIPS = [
   'In the Mac app, CADgang → Check for Updates… looks for a new version now.',
   'The iPhone and iPad app shows what this Mac has open. A mark drawn there reaches Claude like one drawn here.',
   'Markups, moved parts and joints are saved per file. Save puts them all in one .cadgang project.',
+  'A model that turns slowly is drawn lighter while you move it (no edges, softer) and in full when you stop. Fast orbit in the right-click menu turns that off.',
 ];
 
 /**
