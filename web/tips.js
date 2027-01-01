@@ -102,6 +102,7 @@ export const TIPS = [
   'In the Mac app, CADgang → Check for Updates… looks for a new version now.',
   'The iPhone and iPad app shows what this Mac has open. A mark drawn there reaches Claude like one drawn here.',
   'Markups, moved parts and joints are saved per file. Save puts them all in one .cadgang project.',
+  'Compare with…, in the right-click menu, lays another revision of the file over this one: red is only in the old one, green only in the new, and a panel lists each body that moved, changed, came or went. Claude gets the same list from cadgang_compare.',
 ];
 
 /**
