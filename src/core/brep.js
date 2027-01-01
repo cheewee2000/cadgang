@@ -528,6 +528,12 @@ export function brepHasSolid(shape) {
   try { return ex.More(); } finally { ex.delete(); }
 }
 
+/** Does the shape hold nothing at all, not a vertex? What an intersection of two shapes apart, or a cut that took everything, hands back. */
+export function brepIsEmpty(shape) {
+  const ex = new OC.TopExp_Explorer(shape.wrapped, OC.TopAbs_ShapeEnum.TopAbs_VERTEX, OC.TopAbs_ShapeEnum.TopAbs_SHAPE);
+  try { return !ex.More(); } finally { ex.delete(); }
+}
+
 /** A shape passes the kernel's full check, geometry included: what a rescue's result must do before it is believed. */
 export function brepIsValid(shape) {
   const check = new OC.BRepCheck_Analyzer(shape.wrapped, true, false);

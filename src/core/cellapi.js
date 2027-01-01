@@ -18,7 +18,7 @@ import path from 'node:path';
 import * as THREE from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import * as ops from './ops.js';
-import { turnedBounds, looseBounds, brepSurfacesMeet, brepHasSolid, tessellate, compoundParts, movedMesh, trackBrepShape, brepHeapBytes } from './brep.js';
+import { turnedBounds, looseBounds, brepSurfacesMeet, brepHasSolid, brepIsEmpty, tessellate, compoundParts, movedMesh, trackBrepShape, brepHeapBytes } from './brep.js';
 import { q as queryRoot, topology, Query } from './query.js';
 import { Sketch } from './sketch.js';
 import * as checks from './checks.js';
@@ -473,6 +473,7 @@ const assert = assertions([]);
 /**
  * A union or a cut that comes back with no solid says so in the cell's log. Nothing throws, since a cut that
  * removes everything can be meant, but a part that silently vanished from an assembly was found only by counting bodies.
+ * (Handed on as the cell's result, a shape with nothing in it does fail the cell: checkCellResult, with this warning as the reason.)
  * So does a cut that removed nothing and an intersection of two shapes that are apart, and the operands' boxes say
  * which it was. A cut that left a solid is the one case read when nothing has failed: its operands' loose boxes,
  * which the kernel keeps by the shape's key, so a part a cell already used costs a lookup.
@@ -582,7 +583,7 @@ function selectionQueries(selections, input) {
  * document's current geometry, which reads as "my edit did nothing" — far more
  * confusing than an error naming the cell.
  */
-export function checkCellResult(value, id) {
+export function checkCellResult(value, id, logs = []) {
   if (value == null) {
     throw new GraphError(`Cell '${id}' returned nothing — a cell program must return a shape`);
   }
@@ -594,6 +595,15 @@ export function checkCellResult(value, id) {
   if (typeof value.clone !== 'function') {
     const what = typeof value;
     throw new GraphError(`Cell '${id}' returned ${/^[aeiou]/.test(what) ? 'an' : 'a'} ${what}, not a shape`);
+  }
+  // A boolean that left nothing hands back a shape with nothing in it, and only warns (notedBoolean: mid-program that
+  // can be meant). As the cell's RESULT it is no part: it has no box to measure, no mesh, and its STEP holds no solid.
+  // So the cell fails here, with the boolean's own reason.
+  let empty = false;
+  try { empty = !!value.wrapped && brepIsEmpty(value); } catch { /* not a kernel shape: nothing to say about it */ }
+  if (empty) {
+    const why = logs.findLast((l) => /\(\) left no solid: /.test(l.text))?.text;
+    throw new GraphError(`Cell '${id}' built nothing: its result is an empty shape${why ? `. ${why}` : ''}`);
   }
   return value;
 }
