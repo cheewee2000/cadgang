@@ -52,7 +52,8 @@ export function editDelta(olds, news, { expect = null, cell = null, cap = 10 } =
   const r = compareBodies(O, N), unchanged = news.length - N.length + r.counts.unchanged;
   if (!r.changes.length) return `no body changed (${news.length})`;
 
-  const called = (name, x) => name === x || (name ?? '').startsWith(`${x},`);   // 'lid, aluminum' is the lid: the material rides in the name
+  // 'lid, aluminum' is the lid: the material rides in the name. So is 'lid 2': a part's further solids are numbered (brep.js namedSolids)
+  const called = (name, x) => name === x || (name ?? '').startsWith(`${x},`) || ((name ?? '').startsWith(`${x} `) && /^[1-9]\d*$/.test(name.slice(x.length + 1)));
   if (!expect && cell != null && [...olds, ...news].some((b) => called(b.name, cell))) expect = [cell];
   const meant = (c) => !expect || expect.some((x) => called(c.name, x) || called(c.was, x));
   const lines = (list) => {

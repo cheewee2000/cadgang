@@ -35,3 +35,27 @@ test('two cells with the same program are each named for themselves', async () =
     assert.deepEqual(partsOf(run.results.get('screw_right')).map((p) => p.name), ['screw_right']);
   } finally { scope.dispose(); }
 });
+
+test('an assembly inside an assembly lists each named part as its own body, built or from the cache; an unnamed group stays one', async () => {
+  await initBrep();
+  const doc = new CellDocument();
+  doc.addCell({ id: 'tray', code: 'export default ({ brep }) => brep.box(40, 30, 4);' });
+  doc.addCell({ id: 'tray_with_post', code: "export default ({ brep, input }) => brep.compound(input, brep.name(brep.translate(brep.cylinder(3, 12), [0, 0, 4]), 'post, rubber #ff0000'));" });
+  doc.addCell({ id: 'tray_with_cap', code: "export default ({ brep, input }) => brep.compound(input, brep.name(brep.translate(brep.box(10, 10, 2), [12, 0, 4]), 'cap'));" });
+  doc.addCell({ id: 'placed', code: 'export default ({ brep, input }) => brep.translate(input, [100, 0, 0]);' });
+  // nested within one cell: a named pair, moved, beside a part; and two unnamed groups, which are one body each as before
+  doc.addCell({ id: 'kit', refs: [], code: `export default ({ brep }) => { const b = brep.box(5, 5, 5), at = (x) => brep.translate(b, [x, 0, 0]);
+    return brep.compound(brep.translate(brep.compound(brep.name(at(0), 'nut'), brep.name(at(10), 'bolt')), [0, 0, 9]), brep.name(at(20), 'washer')); };` });
+  doc.addCell({ id: 'rig', refs: [], code: `export default ({ brep }) => { const b = brep.box(5, 5, 5), at = (x, z) => brep.translate(b, [x, 0, z]);
+    return brep.compound(brep.compound(at(0, 0), at(0, 20)), brep.compound(at(20, 0), at(20, 20))); };` });
+  const three = [['tray', null], ['post, rubber', [1, 0, 0]], ['cap', null]];
+  for (const pass of ['built', 'from the cache']) {
+    const scope = beginBrepScope();
+    try {
+      assert.deepEqual(bodies(evaluateCells(doc, 'tray_with_cap').value, 'tray_with_cap'), three, pass);
+      assert.deepEqual(bodies(evaluateCells(doc, 'placed').value, 'placed'), three, pass);
+      assert.deepEqual(bodies(evaluateCells(doc, 'kit').value, 'kit'), [['nut', null], ['bolt', null], ['washer', null]], pass);
+      assert.deepEqual(bodies(evaluateCells(doc, 'rig').value, 'rig'), [['rig', null], ['rig', null]], pass);
+    } finally { scope.dispose(); }
+  }
+});
