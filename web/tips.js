@@ -105,6 +105,7 @@ export const TIPS = [
   'In the Mac app, CADgang → Check for Updates… looks for a new version now.',
   'The iPhone and iPad app shows what this Mac has open. A mark drawn there reaches Claude like one drawn here.',
   'Markups, moved parts and joints are saved per file. Save puts them all in one .cadgang project.',
+  'While a big STEP opens, the loading bar says what the importer is doing: reading, building parts, meshing. The percentage counts parts, so one hard part can hold it still for a while.',
   'Compare with…, in the right-click menu, lays another revision of the file over this one: red is only in the old one, green only in the new, and a panel lists each body that moved, changed, came or went. Claude gets the same list from cadgang_compare.',
   'A model that turns slowly is drawn lighter while you move it (no edges, softer) and in full when you stop. Fast orbit in the right-click menu turns that off.',
 ];

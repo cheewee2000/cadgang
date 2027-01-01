@@ -1,18 +1,20 @@
 // cadgang-occt: occt-import-js's importer (importer-*.cpp, unchanged but for parallel meshing)
 // built natively. Replaces its js-interface.cpp: writes every mesh to stdout as little-endian
 // binary that src/core/step.js reads back into the same shape ReadStepFile returns.
-//   cadgang-occt <step|iges|brep> <file> <linearDeflection bbox ratio> <angularDeflection> [instances]
+//   cadgang-occt <step|iges|brep> <file> <linearDeflection bbox ratio> <angularDeflection> [instances] [progress]
 // Per mesh: u32 nameLen, name, u8 hasColor [f32 r g b], u32 nVerts, f32 pos[3n], u8 hasNormals
 // [f32 nrm[3n]], u32 nTris, u32 idx[3t], u32 nFaces, (u32 first, i32 last)[nFaces]. Meshes end with u32 0xFFFFFFFF.
 // With `instances`, a mesh whose shape an earlier mesh already drew (a repeated part: the same TShape, placed again) is
 // written without its triangles: u32 0xFFFFFFFE, u32 nameLen, name, u8 hasColor [f32 r g b], u32 the earlier mesh's index,
 // f64 m[12], the rows of the rigid 3x4 that takes the earlier mesh's vertices (as written) to this one's. It keeps its
 // place in the mesh count, so the tree below reads the same. Without the word the stream is as it always was.
+// With `progress`, stderr says how far along it is, for the page's loading bar (importer-utils.hpp Progress): stdout is the same.
 // Then the node tree js-interface.cpp returns as result.root (part names, which mesh sits in which part), depth first
 // from the root: u32 nameLen, name, u32 nMeshes, u32 meshIndex[nMeshes], u32 nChildren, then each child the same way.
 #include "importer-step.hpp"
 #include "importer-iges.hpp"
 #include "importer-brep.hpp"
+#include "importer-utils.hpp"
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
 #include <Message_PrinterOStream.hxx>
@@ -49,6 +51,8 @@ int main (int argc, char** argv)
     if (!strcmp (argv[1], "iges")) importer = std::make_shared<ImporterIges> ();
     else if (!strcmp (argv[1], "brep")) importer = std::make_shared<ImporterBrep> ();
     else importer = std::make_shared<ImporterStep> ();
+    const auto asked = [&](const char* word) { for (int i = 5; i < argc; i++) if (!strcmp (argv[i], word)) return true; return false; };
+    reportProgress = asked ("progress");
     ImportParams params;
     params.linearDeflection = atof (argv[3]);
     params.angularDeflection = atof (argv[4]);
@@ -60,7 +64,7 @@ int main (int argc, char** argv)
     std::vector<float> pos, nrm;
     std::vector<uint32_t> idx;
     std::vector<int32_t> faces;
-    const bool instances = argc > 5 && !strcmp (argv[5], "instances");
+    const bool instances = asked ("instances");
     struct First { uint32_t index; double at[12]; };
     std::map<std::pair<const void*, int>, First> firsts;   // a shape → the first mesh drawn of it, and where that one sits
     walk (importer->GetRootNode (), [&](const Mesh& mesh) {

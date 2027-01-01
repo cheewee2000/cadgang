@@ -24,20 +24,22 @@ import { stepSolidStyles } from './stepstyle.js';
  * The 32-bit heap caps at 2–4 GB, so a very large file fails here with a
  * message that says so instead of "not a valid STEP".
  */
-export function importCadFileInWorker(buffer, opts = {}, { timeoutMs = 600_000 } = {}) {
+export function importCadFileInWorker(buffer, { onProgress, ...opts } = {}, { timeoutMs = 600_000 } = {}) {
   return new Promise((resolve, reject) => {
     const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
     const copy = new Uint8Array(bytes.byteLength); copy.set(bytes); // transfer our own copy, not the caller's
-    const w = new Worker(fileURLToPath(new URL('./stepworker.js', import.meta.url)), { workerData: { buffer: copy, opts }, transferList: [copy.buffer] });
+    const w = new Worker(fileURLToPath(new URL('./stepworker.js', import.meta.url)), { workerData: { buffer: copy, opts: { ...opts, progress: !!onProgress } }, transferList: [copy.buffer] });
     const mb = (bytes.byteLength / 1048576).toFixed(0);
     const timer = setTimeout(() => { w.terminate(); reject(new Error(`Gave up reading '${opts.name || 'file'}' (${mb} MB) after ${timeoutMs / 1000} s`)); }, timeoutMs);
     const started = performance.now();
     const done = (fn) => (v) => { clearTimeout(timer); fn(v); };
-    w.once('message', done((msg) => {
+    const finished = done((msg) => {
       if (!msg.ok) return reject(new Error(outOfMemory(msg.error) ? tooBig(opts.name, mb) : msg.error));
       msg.m.timings = { ...msg.m.timings, workerRoundTripMs: +(performance.now() - started).toFixed(2) };
       resolve(msg.m);
-    }));
+    });
+    // onProgress(stage, fraction) cannot cross to the worker, so the worker posts each step back (stepworker.js)
+    w.on('message', (msg) => (msg.progress ? onProgress?.(...msg.progress) : finished(msg)));
     w.once('error', done((e) => reject(new Error(outOfMemory(e?.message) ? tooBig(opts.name, mb) : String(e?.message || e)))));
     w.once('exit', (code) => { if (code !== 0) done(reject)(new Error(tooBig(opts.name, mb))); });
   });
@@ -71,14 +73,19 @@ const native = () => process.env.CADGANG_OCCT || BUILT;   // the variable is for
 const hasNative = () => process.env.CADGANG_WASM !== '1' && fs.existsSync(native());
 
 /** Run cadgang-occt on the buffer; returns what occt-import-js's Read*File returns. */
-async function readNative(buffer, name, linearDeflection, angularDeflection, timeoutMs, instances = false) {
+async function readNative(buffer, name, linearDeflection, angularDeflection, timeoutMs, instances = false, onProgress = null) {
   const ext = String(name).toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
   const fmt = ext === 'igs' || ext === 'iges' ? 'iges' : ext === 'brep' ? 'brep' : 'step';
   const tmp = path.join(os.tmpdir(), `cadgang-${process.pid}-${randomUUID()}.${fmt}`);
   await fs.promises.writeFile(tmp, buffer);
   try {
-    const out = await new Promise((resolve, reject) => execFile(native(), [fmt, tmp, String(linearDeflection), String(angularDeflection), ...(instances ? ['instances'] : [])],
-      { encoding: 'buffer', maxBuffer: 2 ** 32, timeout: timeoutMs, killSignal: 'SIGKILL' }, (e, stdout) => e ? reject(e) : resolve(stdout)));
+    const out = await new Promise((resolve, reject) => {
+      const child = execFile(native(), [fmt, tmp, String(linearDeflection), String(angularDeflection), ...(instances ? ['instances'] : []), ...(onProgress ? ['progress'] : [])],
+        { encoding: 'buffer', maxBuffer: 2 ** 32, timeout: timeoutMs, killSignal: 'SIGKILL' }, (e, stdout) => e ? reject(e) : resolve(stdout));
+      // Asked with `progress`, the importer says where it is on stderr, "P <stage> <0..1>" (mac/occt/importer-utils.hpp).
+      // A line cut in two by a chunk reads as a coarser number or as nothing; the next line puts it right.
+      if (onProgress) child.stderr?.on('data', (d) => { for (const m of String(d).matchAll(/^P (\w+) ([\d.]+)$/gm)) onProgress(m[1], +m[2]); });
+    });
     return { success: true, ...parseNative(out) };
   } catch (e) {
     // Stopped here, by the clock: the worker's own timeout only ends the worker, and the importer went on for as long as OCCT's healing took (a core, for an hour)
@@ -130,7 +137,9 @@ const moved = (at, x, y, z, turnOnly = false) => [0, 4, 8].map((r) => at[r] * x 
 /**
  * buffer: Buffer|Uint8Array of the CAD file.
  * Options: name (filename, picks the reader by extension), linearDeflection
- * (bounding-box ratio, smaller = finer), angularDeflection (radians), instances.
+ * (bounding-box ratio, smaller = finer), angularDeflection (radians), instances,
+ * onProgress(stage, fraction): called as the native importer goes, stage 'parse' | 'transfer' | 'mesh' and how far
+ * through it (0..1, a count of parts, not of time). The WASM importer says nothing until it is done.
  * Returns { name, positions, normals, indices, faces:[{first,count}], bbox,
  *           vertexCount, triangleCount, faceCount, timings }. Geometry stays in
  * typed arrays; metadata is plain JavaScript.
@@ -139,10 +148,10 @@ const moved = (at, x, y, z, turnOnly = false) => [0, 4, 8].map((r) => at[r] * x 
  * colour: the body it repeats and the rows of the rigid 3x4 from that body's vertices to its own; its first and
  * count are that body's, and no face is listed for it twice. Everyone else gets every body written out, as before.
  */
-export async function importCadFile(buffer, { name = 'import.step', linearDeflection = 0.001, angularDeflection = 0.5, timeoutMs = 590_000, instances = false } = {}) {
+export async function importCadFile(buffer, { name = 'import.step', linearDeflection = 0.001, angularDeflection = 0.5, timeoutMs = 590_000, instances = false, onProgress = null } = {}) {
   const started = performance.now();
   const readStarted = performance.now();
-  let result = hasNative() ? await readNative(buffer, name, linearDeflection, angularDeflection, timeoutMs, instances) : null;
+  let result = hasNative() ? await readNative(buffer, name, linearDeflection, angularDeflection, timeoutMs, instances, onProgress) : null;
   // The native importer died on the file (1 of 2,573 on one Mac: Standard_OutOfRange); the WASM build of the
   // same importer reads it. A file it merely refuses, the WASM one refuses too, so that is not tried twice.
   const importer = result && !(result.died && buffer.byteLength < 150 * 1048576) ? 'native' : 'wasm';
