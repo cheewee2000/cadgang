@@ -72,7 +72,8 @@ test('an edit over HTTP answers with its delta, and the baseline is never built 
   assert.deepEqual(await edit('base', { params: { h: 8 } }, `&expect=${encodeURIComponent('["lid"]')}`), { alsoChanged: ['base: volume +7200 mm³ (+60%), box max z +3'], expectedButUnchanged: ['lid'], unchanged: 1 });
 
   // a cell that breaks: no delta beside its error, and its fix is compared with the last model that built
-  assert.equal(await edit('lid', { code: 'export default ({ brep }) => brep.nope();' }), undefined);
+  // (it throws in its own code: a call to something the cell API lacks is refused before it is stored, where cells are dry-run)
+  assert.equal(await edit('lid', { code: 'export default () => { throw new Error("broken on purpose"); };' }), undefined);
   assert.deepEqual(await edit('lid', { code: 'export default ({ brep }) => brep.translate(brep.box(60, 40, 6), [0, 0, 30]);' }), { changed: ['lid: moved [0, 0, 10] mm'], unchanged: 1 });
 
   // the document moved without a delta being asked (the user's own edit): the baseline is read back from the cell cache
