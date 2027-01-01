@@ -212,3 +212,7 @@ test/                 node --test: local-path rules, STEP bodies, DXF entities, 
 [three.js](https://threejs.org) (MIT, vendored in `web/vendor/`) · [occt-import-js](https://github.com/kovacsv/occt-import-js) (OpenCascade WASM) · [replicad](https://github.com/sgenoud/replicad) (MIT) on its OpenCascade build `replicad-opencascadejs` (LGPL-2.1, as [OpenCascade](https://dev.opencascade.org) is; the cells' kernel) · [Sparkle](https://sparkle-project.org) · [Space Mono](https://fonts.google.com/specimen/Space+Mono) (SIL OFL 1.1, license in `web/fonts/OFL.txt`) · [diff3d](https://github.com/bdlucas1/diff3d) (MIT: Compare's picture, two colours multiplied over one another with depth writes off, is its idea) · [caddiff](https://github.com/angel291592/caddiff) (Apache-2.0: what a change list should say; none of its code)
 
 Built by [CW&T](https://cwandt.com) with Claude Code.
+
+## License
+
+MIT, in `LICENSE`. What it includes from others keeps its own license, above.
