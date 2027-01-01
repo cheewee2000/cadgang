@@ -152,3 +152,31 @@ test("a Flamingo PCB export's bodies all ride its first body, the board; any oth
   const names = JSON.parse(buf.subarray(buf.length - head[4]).toString('utf8'));   // the page reads the same list (parseCad)
   assert.deepEqual(names.map((n) => n.rides ?? null), [null, 0, 0]);
 });
+
+test('a part named like the assembly above it has its real path, not its own name 64 times', async () => {
+  const { stepParents } = await import('../src/core/step.js');
+  // what a one-part export is: the product 'vent_lid' (the assembly) holding the product 'vent_lid' (its one solid)
+  const step = `ISO-10303-21;
+DATA;
+#1=PRODUCT('vent_lid','vent_lid','',(#9));
+#2=PRODUCT_DEFINITION_FORMATION('','',#1);
+#3=PRODUCT_DEFINITION('design','',#2,#8);
+#4=PRODUCT('vent_lid','vent_lid','',(#9));
+#5=PRODUCT_DEFINITION_FORMATION('','',#4);
+#6=PRODUCT_DEFINITION('design','',#5,#8);
+#7=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','1','',#3,#6,$);
+ENDSEC;
+END-ISO-10303-21;
+`;
+  assert.deepEqual([...stepParents(Buffer.from(step))], [['vent_lid', []]]);
+  // and the real thing: a cell's one solid (a boolean wraps it in a compound), exported and read back
+  const { initBrep, beginBrepScope, exportStep } = await import('../src/core/brep.js');
+  const ops = await import('../src/core/ops.js');
+  await initBrep();
+  const scope = beginBrepScope();
+  try {
+    const file = await exportStep(ops.subtract(ops.box(20, 10, 2), ops.cylinder(1, 5)), { name: 'vent_lid' });
+    const m = await importCadFile(file, { name: 'vent_lid.step' });
+    assert.deepEqual(m.bodies.map((b) => [b.name, b.path ?? []]), [['vent_lid', []]]);
+  } finally { scope.dispose(); }
+});
