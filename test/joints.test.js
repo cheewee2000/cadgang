@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
+import { MeshBVH } from 'three-mesh-bvh';
 import { normalizeJoint, jointMatrix, solvePoses, clampValue, pitchFor, sweepJoints } from '../web/joints.js';
 
 const J = (o) => normalizeJoint({ id: 'j', body: 'b#0', origin: [0, 0, 0], axis: [0, 0, 1], ...o });
@@ -142,4 +143,15 @@ test('tol: a block sliding seated on a face, 0.05 mm into it, is clear; a real c
   const [loose] = sweepJoints(meshes, [j], { steps: 18, tol: 0.1 });
   assert.deepEqual(loose.contacts.map((c) => c.body), ['wall#0']);   // the block's face reaches the wall at x = 12
   assert.equal(loose.contacts[0].spans[0][0], 13);
+});
+
+test('a sweep tests against the ray tree a body already has, and builds none for a body nothing comes near', () => {
+  const box = (w, h, d, x, y, z) => { const g = new THREE.BoxGeometry(w, h, d); g.translate(x, y, z); return new THREE.Mesh(g); };
+  const meshes = new Map([['base#0', box(40, 10, 2, 0, 0, 0)], ['wall#0', box(2, 10, 10, 15, 0, 5)], ['block#0', box(4, 4, 4, 0, 0, 2.95)], ['far#0', box(4, 4, 4, 0, 500, 0)]]);
+  const j = J({ type: 'slider', body: 'block#0', axis: [1, 0, 0], min: -5, max: 13 });
+  const g = meshes.get('base#0').geometry, mine = (g.boundsTree = new MeshBVH(g, { indirect: true }));
+  const [r] = sweepJoints(meshes, [j], { steps: 18, tol: 0.1 });
+  assert.equal(g.boundsTree, mine);
+  assert.equal(meshes.get('far#0').geometry.boundsTree, undefined);
+  assert.deepEqual(r.contacts.map((c) => [c.body, c.spans]), [['wall#0', [[13, 13]]]]);   // as the test above finds with trees of its own
 });

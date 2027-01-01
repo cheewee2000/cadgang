@@ -23,10 +23,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { GraphError } from './errors.js';
-import { compileCell, normalizeParams } from './sandbox.js';
+import { compileCell as compileOnly, normalizeParams } from './sandbox.js';
 import { importStamp } from './ops.js';
-import { cellApi, checkCellResult, clearMeasureMemo, clearShapeMemo, childKeys, adoptChildren, keptShape, cellShapes } from './cellapi.js';
+import { cellApi, dryRunCell, checkCellResult, clearMeasureMemo, clearShapeMemo, childKeys, adoptChildren, keptShape, cellShapes } from './cellapi.js';
 import { trackBrepShape, nameParts, partsOf, setParts, brepHeapBytes, BREP_ROOM_BYTES, beginBrepScope, settleBrep, progress, brepToBuffer, brepFromBuffer } from './brep.js';
+
+/** Compile, then dry-run: a program that calls what the API lacks is refused here, before it lands or builds. */
+function compileCell(code, opts) { const compiled = compileOnly(code, opts); dryRunCell(compiled); return compiled; }
 
 const CELL_ID = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const PROMPT_LIMIT = 20000;
@@ -803,7 +806,9 @@ export async function evaluateCellsSettled(doc, targetId = doc.terminal, opts = 
 // modelling cell's own clash measures answer 0; a cell that asked for one is kept apart (key + '|q') so the
 // checked run still happens, and a cell that asked for none is simply the result.
 // ponytail: a cell that shapes its part by a clash volume draws wrong until the checked run lands.
-function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.checks !== false, quick = false } = {}) {
+// cachedOnly: read, never build. One modelling cell that is not in the cache (memory or disk) and the answer is null:
+// the "before" of an edit's delta (server/cells.js) is worth a lookup, not a second build of the old model.
+function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.checks !== false, quick = false, cachedOnly = false } = {}) {
   if (!targetId) throw new GraphError('Document has no cells to evaluate');
   const order = evaluationOrder(doc, targetId);
   const results = new Map();
@@ -877,6 +882,7 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
       entry.ms = Date.now() - started;
       continue;
     }
+    if (cachedOnly) return null;
     // Each cell builds in its own scope: its result moves out to the caller's, its scraps go at once.
     // A cell's intermediates run to hundreds of MB, and the OCCT heap caps at 2 GB — summed over a
     // document they fill it in one evaluation, and the kernel restarts, cold, every request.

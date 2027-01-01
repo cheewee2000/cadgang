@@ -33,7 +33,7 @@ export function registerGcodeTools(server, { call, ok, fail }) {
     'cadgang_gcode',
     {
       title: 'Make G-code for a CNC mill from a drawing',
-      description: `Turn a DXF drawing into a G-code file for a small CNC mill or router (GRBL, Mach3, LinuxCNC: G0/G1 only, mm). Call cadgang_gcode_layers first and ask the user its questions; never fill in the machine, bit, material or depths yourself. Each layer is cut as told: profile (default: outsides with the bit outside the line, holes inside), pocket, drill, engrave or skip. Holes and pockets go first and the outsides last. Writes <drawing>.nc and <drawing>.toolpath.dxf next to the drawing and opens the toolpath in the CADgang window. Tell the user what the result says: the size, where zero is, the warnings. Make the first run with air: true (the bit passes 2 mm above the stock) and tell them to run it, watch it, then make it again without air.`,
+      description: `Turn a DXF drawing into a G-code file for a small CNC mill or router (GRBL, Mach3, LinuxCNC: G0/G1 only unless arcs is asked for, mm). Call cadgang_gcode_layers first and ask the user its questions; never fill in the machine, bit, material or depths yourself. Each layer is cut as told: profile (default: outsides with the bit outside the line, holes inside), pocket, drill, engrave or skip. Holes and pockets go first and the outsides last. Writes <drawing>.nc and <drawing>.toolpath.dxf next to the drawing and opens the toolpath in the CADgang window. Tell the user what the result says: the size, where zero is, the warnings. Make the first run with air: true (the bit passes 2 mm above the stock) and tell them to run it, watch it, then make it again without air.`,
       inputSchema: {
         path: z.string().describe('Absolute path of the DXF'),
         toolDiameter: z.number().positive().describe('Bit diameter, mm'),
@@ -53,6 +53,7 @@ export function registerGcodeTools(server, { call, ok, fail }) {
         travel: z.object({ x: z.number().positive(), y: z.number().positive() }).optional().describe("The machine's travel, mm, to check the cut fits"),
         units: z.enum(['mm', 'in']).optional().describe("Only when the drawing doesn't say"),
         air: z.boolean().optional().describe('Lift every Z so the bit passes 2 mm above the stock: the first run'),
+        arcs: z.boolean().optional().describe('Write the round stretches of a cut as G2/G3 arcs (I and J from the arc\'s start; the file sets G91.1) instead of short lines: a shorter file and a smoother cut. Only when the user says their controller takes arcs; off by default'),
         out: z.string().optional().describe('Where to write the .nc (next to the drawing)'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
