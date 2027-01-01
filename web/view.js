@@ -40,6 +40,7 @@ import { createPlanes } from './planes.js';
 import { turnAbout as turnOrbit, yawPitchOf, offsetOf } from './orbitmath.js';
 import { createSoftGrab } from './softgrab.js';
 import { TIPS, pickTip } from './tips.js';
+import { createCompare } from './compare.js';
 import { reviewReport } from './report.js';
 import { partsList, partsTsv } from './bom.js';
 import { recentLabel } from './recent.js';
@@ -225,6 +226,7 @@ function pullCloth(e, c) {
 
 function clearModel() {
   endSoft();
+  compare.drop();   // its stand-ins point at the bodies that are going
   budget.reset();   // the next file is timed afresh
   // An attached file's parts are kept for the next reload (attachedParts), and the turn was baked into their
   // numbers (bakeRot): put them back in the file's frame, or the reload turns them a second time.
@@ -1712,12 +1714,14 @@ function applyCamera() {
 }
 
 /** Fit the selection if there is one, else what shows; the whole model only when nothing shows. */
-function fit() {
+function fit(only = null) {   // only: a box to fit instead (COMPARE frames a change)
   if (!bbox) return;
-  const b = new THREE.Box3();   // what is on screen now, exploded or not
-  for (const m of selected.size ? selected : model.children.filter((o) => o.visible)) b.expandByObject(m);
-  if (b.isEmpty()) b.setFromObject(model);
-  const ref = scaleRef.box(); if (ref) b.union(ref);   // and the thing beside it for scale
+  const b = only?.isBox3 ? only.clone() : new THREE.Box3();   // what is on screen now, exploded or not
+  if (!only?.isBox3) {
+    for (const m of selected.size ? selected : model.children.filter((o) => o.visible)) b.expandByObject(m);
+    if (b.isEmpty()) b.setFromObject(model);
+    const ref = scaleRef.box(); if (ref) b.union(ref);   // and the thing beside it for scale
+  }
   b.getCenter(orbit.target);
   const r = b.getSize(new THREE.Vector3()).length() / 2;
   const half = THREE.MathUtils.degToRad(persp.fov / 2);   // up and down; a window taller than wide (a phone upright) sees less across than that
@@ -2726,6 +2730,16 @@ function loadFailed(name, e) {
   $('#loadError').textContent = `${name}: ${e.message}`;
 }
 
+/** One file's parts, read but not shown: COMPARE's other revision. {name, buffer} dropped or picked, {name, path} on this computer. */
+async function readParts({ name, buffer, path }) {
+  if (PROJECT_EXT.test(name)) throw new Error('a .cadgang project cannot be compared: pick the model file');
+  const cad = CAD_EXT.test(name), q = path ? `path=${encodeURIComponent(path)}` : `name=${encodeURIComponent(name)}`;
+  const buf = cad ? await fetchBuffer(`api/view/tessellate?${q}`, { method: 'POST', body: buffer }) : buffer ?? await fetchBuffer(`api/view/file?${q}`);
+  if (cad) return parseCad(buf);
+  const lamps = lights.length;
+  try { return await parseMesh(name.toLowerCase().split('.').pop(), buf, name, path ? `api/view/file?path=${encodeURIComponent(path.slice(0, path.lastIndexOf('/') + 1))}` : ''); } finally { lights.length = lamps; }   // its lamps are not this scene's
+}
+
 /** Open from bytes (drop / file picker). Several files stack into one scene. */
 // Each open takes a ticket; an older one still loading (a reload behind a file change) drops its
 // result instead of stacking it onto the newer one.
@@ -2767,6 +2781,7 @@ let loadSeq = 0, loading = false, liveKey;   // liveKey: the cell session this w
 function notLive() { liveKey = undefined; attached = new Set(); replaced = []; attachedParts.clear(); }
 window.cadgangOpen = async function cadgangOpen(paths, { keep = false } = {}) {
   paths = [].concat(paths);
+  if (!keep && compare.take(paths.map((p) => ({ name: p.split('/').pop(), path: p })))) return;   // Compare with… was waiting for it
   // Another file is on screen (or on its way): this one gets its own tab, or its own window in the Mac app (the
   // shell turns window.open into a window). A blocked popup falls back to opening in place.
   // Already open in another window (the server lists every page's file): that window comes forward and
@@ -2830,7 +2845,9 @@ document.addEventListener('dragover', (e) => { e.preventDefault(); viewport.clas
 document.addEventListener('dragleave', () => viewport.classList.remove('dragover'));
 document.addEventListener('drop', async (e) => {
   e.preventDefault(); viewport.classList.remove('dragover');
-  if (e.dataTransfer.files.length) openBuffers(await filesToBuffers(e.dataTransfer.files));
+  if (!e.dataTransfer.files.length) return;
+  const files = await filesToBuffers(e.dataTransfer.files);
+  if (!compare.take(files)) openBuffers(files);   // Compare with… was waiting for it
 });
 $('#openBtn').addEventListener('click', () => $('#fileInput').click());
 
@@ -2894,7 +2911,7 @@ window.cadgangNotify = say;
 window.cadgangBodies = () => model.children.filter((m) => m.isMesh).map((m) => ({ name: m.userData.name, file: m.userData.file, verts: m.geometry.getAttribute('position').count, box: [...m.geometry.boundingBox.min.toArray(), ...m.geometry.boundingBox.max.toArray()].map((v) => +v.toFixed(3)), visible: m.visible }));
 // For a headless drive: put the camera where a snapshot's {yaw, pitch, dist, target} had it.
 window.cadgangCamera = (c) => { Object.assign(orbit, { yaw: c.yaw ?? orbit.yaw, pitch: c.pitch ?? orbit.pitch, dist: c.dist ?? orbit.dist }); if (c.target) orbit.target.fromArray(c.target); };
-$('#fileInput').addEventListener('change', async (e) => { if (e.target.files.length) openBuffers(await filesToBuffers(e.target.files)); e.target.value = ''; });
+$('#fileInput').addEventListener('change', async (e) => { if (e.target.files.length) { const files = await filesToBuffers(e.target.files); if (!compare.take(files)) openBuffers(files); } e.target.value = ''; });
 
 // ----------------------------------------------------------------- toggles
 
@@ -3512,6 +3529,11 @@ let volumeNote = '';
 const scaleRef = createScaleRef({ THREE, scene, getBox: () => bbox, onChange: (note = '') => { rerender(); if (note !== volumeNote) { volumeNote = note; say(note, !!note); } } });
 viewCube.side.prepend(scaleRef.el);
 
+// COMPARE WITH… (web/compare.js): another revision of this file drawn over it, and the list of what changed.
+const compare = createCompare({ THREE, scene, model, panel: $('#compare'), rot, orbit, edgeMaterial, read: readParts, pick: () => $('#fileInput').click(), fit, say, fmtLen,
+  showModel: (on) => { model.visible = on; edges.visible = on && (ui.edges || ui.wire); }, clip: () => (section.axis && bbox ? [section.plane] : []), edgesOn: () => ui.edges || ui.wire,
+  label: (m) => nameOf(m), fileName: () => $('#fileName').textContent, render: { get on() { return rt.on; }, set: (on) => setRender(on) } });
+
 // THE TRIAD (Q, or Triad on the selection bar): SolidWorks' move triad on the selected parts. An arrow
 // slides them along x, y or z, a ring turns them about it (⇧: grid steps, 15° steps). Each part keeps it as
 // its placement (saved, undone with ⌘Z); Reset move puts the selected parts back.
@@ -3626,6 +3648,7 @@ function frame() {
   interactionBudget();
   updateSilhouettes();
   updateTriad();
+  compare.frame();
   // The ground goes as soon as it would hide the model: seen from under it (camera below it, or an ortho view
   // looking up, whose rays start below it). The grid, and the WebGL render's floor; the Metal render drops its own.
   const above = (z) => (ui.ortho ? camera.getWorldDirection(new THREE.Vector3()).z < 0 : camera.position.z >= z);
@@ -3968,7 +3991,7 @@ async function openShare(id) {
   } catch (e) { progressEnd(); loadFailed('shared view', e); }
 }
 // For headless drives: the scene objects behind the page.
-window.__view = { fitNames, get triad() { return triad; }, updateTriad: () => updateTriad(), selected, selectBodies, bodiesInWindow, model, section, orbit, ui, measure, rt, THREE, planes, get joints() { return joints; }, get poses() { return poses; }, jointLinks, get limitHandles() { return limitHandles; }, addJoint, setJointValue, faceAxis, partAt, faceAt, startPickAxis, applyExplode, get camera() { return camera; },
+window.__view = { compare, fitNames, get triad() { return triad; }, updateTriad: () => updateTriad(), selected, selectBodies, bodiesInWindow, model, section, orbit, ui, measure, rt, THREE, planes, get joints() { return joints; }, get poses() { return poses; }, jointLinks, get limitHandles() { return limitHandles; }, addJoint, setJointValue, faceAxis, partAt, faceAt, startPickAxis, applyExplode, get camera() { return camera; },
   project: (x, y, z) => { const r = renderer.domElement.getBoundingClientRect(), v = new THREE.Vector3(x, y, z).project(camera); return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height }; } };
 // Files queued by the shell before the page was ready.
 if (window.cadgangPending?.length) window.cadgangOpen(window.cadgangPending);
@@ -4040,6 +4063,7 @@ const CMDS = [
   { sep: true },
   { key: 'd', label: 'Background: light / dark / dusk / dawn / night', btn: '#themeToggle', run: () => $('#themeToggle').click(), on: () => document.documentElement.dataset.bg !== 'light' },
   { key: 'o', meta: true, label: 'Open…', btn: '#openBtn', run: () => $('#fileInput').click() },
+  ...(window.cadgangServerless ? [] : [{ label: 'Compare with…', run: () => compare.toggle(), on: () => compare.on }]),   // another revision of this file, over it (web/compare.js); no key of its own
   { key: 's', meta: true, label: 'Save project…', btn: '#saveBtn', run: () => saveProject() },
   { key: 's', meta: true, shift: true, label: 'Save project as…', run: () => saveProject(true) },
   { label: 'Copy parts list', run: copyPartsList },
