@@ -39,7 +39,7 @@ export function radialOffsets(bodies, centre) {
   }
 }
 
-/** The cylinders among a body's B-rep faces: axis, centre, radius, span. */
+/** The cylinders among a body's B-rep faces: axis, centre c, radius, span, and how far each way along the axis from c (t0, t1). */
 export function cylinders(m) {
   const faces = m.userData.faces; if (!faces) return [];
   const pos = m.geometry.getAttribute('position'), idx = m.geometry.index?.array, rest = atRest(m);
@@ -56,13 +56,18 @@ export function cylinders(m) {
     centroid.divideScalar(area);
     const n0 = tris[0].getNormal(new THREE.Vector3());
     if (tris.every((t) => t.getNormal(tmp).dot(n0) > 0.9998)) continue;   // planar
-    const c = cylinderFit(tris, centroid);
-    if (c && c.span > Math.PI / 3) out.push(c);
+    // Fitted about the face's own centroid: the fit squares its numbers, and a 1 mm pin 100 mm from the origin came out
+    // a cylinder or not, and with another axis, by the last bit of its vertices.
+    for (const t of tris) { t.a.sub(centroid); t.b.sub(centroid); t.c.sub(centroid); }
+    const c = cylinderFit(tris, ZERO);
+    if (!c || c.span <= Math.PI / 3) continue;
+    c.c.add(centroid); c.p.add(centroid);   // t0 and t1 stay measured from c, along the axis
+    out.push(c);
   }
   return out;
 }
 
-const AXIAL = new Set(['screw', 'slider', 'cylindrical']);
+const AXIAL = new Set(['screw', 'slider', 'cylindrical']), ZERO = new THREE.Vector3();
 
 export function explodeOffsets(bodies, centre, hints) { for (const _ of explodeSteps(bodies, centre, hints)); }
 
@@ -232,7 +237,9 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
         if (off.length() > 0.02 * a.r + 1e-6) continue;   // not on the same line
         // on the line, but is it in THIS bore? the two must overlap along the axis (the facing pocket of
         // another part shares the line and touches, but does not overlap)
-        const flip = a.axis.dot(b.axis) < 0, a0 = flip ? -a.t1 : a.t0, a1 = flip ? -a.t0 : a.t1;
+        // (each cylinder's ends are measured from its own centre: measured from the origin, a hair's tilt of a thin ring's
+        // axis moved them by more than the ring is long)
+        const flip = a.axis.dot(b.axis) < 0, at = a.c.clone().sub(b.c).dot(b.axis), a0 = at + (flip ? -a.t1 : a.t0), a1 = at + (flip ? -a.t0 : a.t1);
         if (Math.min(a1, b.t1) - Math.max(a0, b.t0) < 0.1 * (a1 - a0)) continue;
         // which end is open: ask the body that owns the bore alone (a blind pocket's floor blocks one way;
         // whatever else sits in front of the opening is moving out of the way itself)
