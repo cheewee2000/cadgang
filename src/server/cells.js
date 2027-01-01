@@ -11,16 +11,17 @@
  * Claude cannot see the model and these are what it uses instead of looking.
  */
 
+import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
 import { toBinarySTL } from '../core/stl.js';
 import { GraphError } from '../core/errors.js';
 import {
-  evaluateCellsSettled, evaluationOrder, dependenciesOf, dependencyGraph, hasUnresolvedSelections,
+  CellDocument, evaluateCellsSettled, evaluationOrder, dependenciesOf, dependencyGraph, hasUnresolvedSelections,
 } from '../core/cells.js';
 import { compileCell } from '../core/sandbox.js';
-import { cellApi, measuresOf as cellMeasures } from '../core/cellapi.js';
+import { cellApi, measuresOf as cellMeasures, holdMemos } from '../core/cellapi.js';
 import { topology, Query, enumerate, anchorFor } from '../core/query.js';
 import { solveWithDrag } from '../core/sketch.js';
 import { drawOn, eraseEntity, eraseConstraint, dimensionOn } from '../core/sketchdraw.js';
@@ -37,11 +38,12 @@ import { renderMesh } from '../core/render.js';
 import { fea, refine, heat, colouredPLY, bandedGLB, drawScale } from '../core/fea.js';
 import {
   initBrep, beginBrepScope, tessellate, tessellateBodies, tessellateEdges, exportStep, tightBounds, progress,
-  brepDistance, brepBBox, compoundParts, looseBounds,
+  brepDistance, brepBBox, compoundParts, looseBounds, brepIsValid, brepKernel, partsOf, holdMeshes,
 } from '../core/brep.js';
 
 import { bodiesOf, measureBody } from '../core/compare.js';
 import { editDelta } from '../core/delta.js';
+import { nudges, verdict, summarize } from '../core/robust.js';
 
 import { pack } from './view.js';
 
@@ -533,6 +535,52 @@ export function cellsRouter(doc, rootDir, { project = {} } = {}) {
         scope.dispose();
         release();
       }
+    } catch (e) { fail(res, e); }
+  });
+
+  /**
+   * Which parameters break the part (src/core/robust.js): each number of each cell (?cells=a,b: of those) nudged down
+   * and up by ?percent (10), or by one for the counts named in ?whole=n,lid.screws, and the document evaluated with
+   * that one change. The document is never edited: each nudge is a copy of it, run as a trial, so the cells above the
+   * nudged one answer from the cache and nothing a trial builds is kept (in the cell cache, the memos, the mesh
+   * cache or on disk), and no window is told of it. The kernel is let go between nudges, so an edit or a turned knob
+   * is not kept waiting for the whole sweep; an edit ends it. ?seconds (60) caps it, read between nudges.
+   */
+  async function outcome(document, target, base = null) {
+    const release = await acquireBuild(), scope = beginBrepScope(), held = base ? [holdMemos(), holdMeshes()] : [], telling = progress.fn;
+    if (base) progress.fn = null;   // a trial lights no cell in the pane and drafts no mesh into the window
+    try {
+      const run = await evaluateCellsSettled(document, target, { stopOnError: false, trial: !!base });
+      let out = null;
+      if (run.value) try {
+        const m = cellMeasures(run.value), t = topology(run.value);
+        let shells = 0; for (const _ of brepKernel().iterTopo(run.value.wrapped, 'shell')) shells++;   // a body with a second shell has a closed void in it
+        out = { bodies: m.bodies, voids: shells - m.bodies, volume: m.volume, valid: brepIsValid(run.value), faces: t.counts.faces, print: crypto.createHash('sha1').update(JSON.stringify([m, t])).digest('base64'), parts: partsOf(run.value) ?? [] };
+      } catch { out = null; /* no solid in it */ }
+      return { cells: run.report.map((c) => ({ id: c.id, kind: c.kind, status: c.status, error: c.error, logs: c.logs })), assertions: run.assertions, out };
+    } finally { progress.fn = telling; scope.dispose(); for (const free of held) free(); release(); }
+  }
+  r.get('/robustness', async (req, res) => {
+    try {
+      const target = doc.terminal, list = (v) => (v ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : null);
+      if (!target) throw new GraphError('The cell document is empty — add a cell first');
+      const percent = parseFloat(req.query.percent ?? 10), seconds = parseFloat(req.query.seconds ?? 60);
+      if (!(percent > 0 && percent < 100)) throw new GraphError('percent is more than 0 and under 100');
+      const started = Date.now(), revision = doc.revision, cells = doc.cells.map((c) => ({ ...c }));
+      const { trials, skipped } = nudges(doc, { cells: list(req.query.cells), percent, whole: list(req.query.whole) ?? [] });
+      await initBrep();
+      const base = await outcome(doc, target);
+      if (!base.out) throw new GraphError(`The document does not build as it stands, so there is nothing to read a nudge against: ${base.cells.find((c) => c.status !== 'ok' && c.status !== 'skipped')?.error ?? `cell '${target}' made no solid`}`);
+      let stopped = null;
+      for (const t of trials) {
+        stopped ??= doc.revision !== revision ? 'the document was edited' : Date.now() - started >= seconds * 1000 ? `the ${seconds} s cap` : null;
+        if (stopped) continue;
+        const copy = Object.assign(new CellDocument(), { output: doc.output, checks: doc.checks, cells: cells.map((c) => (c.id === t.cell ? { ...c, params: { ...c.params, [t.param]: t.to } } : c)) });
+        const began = Date.now();
+        Object.assign(t, verdict(base, await outcome(copy, target, base)), { ms: Date.now() - began });
+        await new Promise((r) => setTimeout(r, 10));   // a turn of the loop, as after prime(): a request that arrived meanwhile takes the kernel next, and the trial's scraps are collected
+      }
+      res.json({ revision, percent, ms: Date.now() - started, ...summarize({ trials, skipped, percent, ms: Date.now() - started, stopped, checks: doc.checks !== false }), ...(stopped && { stopped }), trials, skipped });
     } catch (e) { fail(res, e); }
   });
 

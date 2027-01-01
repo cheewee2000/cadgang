@@ -267,7 +267,8 @@ turns the user sits through. To change existing code send 'edits' (find-and-repl
   4. cadgang_cells_add the next operation, or cadgang_cells_compile with edits to fix this one
   5. (the answer already says whether every cell is 'ok' and 'assertionsPass' is true)
   6. cadgang_cells_render only for another angle
-  7. add an assertion cell for what the prompt promised, so the next parameter change re-checks it`;
+  7. add an assertion cell for what the prompt promised, so the next parameter change re-checks it
+  8. cadgang_cells_robustness once the part is whole: every parameter nudged down and up, the ones that break it named`;
 
 /**
  * What cadgang_cells_add's description carries. Claude Code cuts an MCP tool description short (near 4,000 characters
@@ -682,6 +683,38 @@ Args:
         if (cell) qs.set('cell', cell);
         if (stopOnError === false) qs.set('stopOnError', '0');
         return ok(await call(`/cells/evaluate${qs.size ? `?${qs}` : ''}`));
+      } catch (e) { return fail(e); }
+    }
+  );
+
+  server.registerTool(
+    'cadgang_cells_robustness',
+    {
+      title: 'Find the parameters that break the part',
+      description: `Which numbers can a person drag without breaking the part? Each numeric parameter of each cell is nudged down and up, one at a time, and the document is evaluated with that one change on a copy: the document, its history and the window are not touched, and nothing is kept of the trials.
+
+The answer leads with the count ("3 of 14 parameters are brittle") and then one line per nudge that broke something:
+  - fails: a cell that built no longer does, with the kernel's error and its hint. The cell named is the one that failed, often a later cell than the one the parameter belongs to (a selection with .expect(n) that now catches other edges, a check that no longer holds).
+  - builds, but: the body count changed, a closed void appeared inside a body (a hole that no longer reaches the outside), the output is empty or no longer valid, or a cell logged a warning it did not log before (a fillet fitted smaller, a cut that removed nothing).
+Then 'Does nothing' (the output is the same with the parameter nudged either way: unused, or its use is clamped away), 'Fine' in one line (with the face count where a nudge changed it: worth a look when it was not meant to), 'Skipped' (booleans, strings, a value of 0, the limits of assertion cells) and 'Not reached' when the time ran out.
+
+Fix what is brittle in the code (derive the fillet from the wall, select by what the feature is and not where it happens to sit, clamp a value to what fits), then run it again. A nudge is one full evaluation of the cells below the parameter, so name cells to keep it short on a slow document.`,
+      inputSchema: {
+        cells: z.array(z.string()).optional().describe('Only the parameters of these cells (default: every cell)'),
+        percent: z.number().gt(0).lt(100).optional().describe('How far to nudge each way, in percent of the value (default 10)'),
+        whole: z.array(z.string()).optional().describe("Parameters that are counts ('n' or 'cell.n'): moved by one each way, never below 1. A parameter carries no type, so a count not named here is nudged to a fraction like any dimension."),
+        seconds: z.number().min(0).max(240).optional().describe('Stop starting new nudges after this long (default 60); the rest are listed as not reached'),
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ cells, percent, whole, seconds }) => {
+      try {
+        const qs = new URLSearchParams();
+        if (cells?.length) qs.set('cells', cells.join(','));
+        if (percent != null) qs.set('percent', percent);
+        if (whole?.length) qs.set('whole', whole.join(','));
+        if (seconds != null) qs.set('seconds', seconds);
+        return { content: [{ type: 'text', text: (await call(`/cells/robustness${qs.size ? `?${qs}` : ''}`)).summary }] };   // the words are the answer
       } catch (e) { return fail(e); }
     }
   );

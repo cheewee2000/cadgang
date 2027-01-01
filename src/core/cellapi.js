@@ -61,8 +61,22 @@ const keyOf = (op, args) => { keyable = true; const s = JSON.stringify(args.map(
 const SHAPE_MEMO_MAX = 4096, SHAPE_MEMO_SKIP = new Set(['box', 'cylinder', 'sphere', 'cone', 'torus', 'compound', 'plane', 'planeThrough', 'pivotPlane', 'midplane', 'axisOf']);   // a moved copy shares its geometry: cheap to keep, and a check's 86 poses cost 1 s to redo
 const shapeMemo = new Map();
 export function clearShapeMemo() { for (const v of shapeMemo.values()) { try { v.delete(); } catch { /* gone */ } } shapeMemo.clear(); }
+/**
+ * For a what-if run (server/cells.js, robustness). Until the function this returns is called the memos push nothing
+ * out; then what the run added is dropped, so every shape and measure of the real values is still there.
+ */
+let held = false;
+export function holdMemos() {
+  const shapes = new Set(shapeMemo.keys()), was = [memo, moves, fitNotes].map((m) => [m, [...m]]);
+  held = true;
+  return () => {
+    held = false;
+    for (const [k, v] of shapeMemo) if (!shapes.has(k)) { shapeMemo.delete(k); try { v.delete(); } catch { /* gone */ } }
+    for (const [m, all] of was) { m.clear(); for (const [k, v] of all) m.set(k, v); }
+  };
+}
 const keepShape = (k, r) => {
-  if (shapeMemo.size >= (brepHeapBytes() > 2 ** 30 ? 256 : SHAPE_MEMO_MAX)) { const [old, v] = shapeMemo.entries().next().value; shapeMemo.delete(old); try { v.delete(); } catch { /* gone */ } }
+  if (!held && shapeMemo.size >= (brepHeapBytes() > 2 ** 30 ? 256 : SHAPE_MEMO_MAX)) { const [old, v] = shapeMemo.entries().next().value; shapeMemo.delete(old); try { v.delete(); } catch { /* gone */ } }
   shapeMemo.set(k, r.clone());
 };
 const keyed = (op, fn) => (...args) => {
@@ -114,7 +128,7 @@ export function saveMeasureMemo() {
   if (!memoFile) return;
   try { fs.mkdirSync(path.dirname(memoFile), { recursive: true }); fs.writeFileSync(memoFile, JSON.stringify([...memo])); } catch (e) { console.error(`memo: not saved: ${e.message}`); }
 }
-const memoSave = () => { if (memoFile && !memoTimer) memoTimer = setTimeout(saveMeasureMemo, 2000).unref(); };
+const memoSave = () => { if (memoFile && !memoTimer && !held) memoTimer = setTimeout(saveMeasureMemo, 2000).unref(); };
 const remembered = (k, make) => {
   if (memo.has(k)) { const v = memo.get(k); memo.delete(k); memo.set(k, v); return structuredClone(v); }   // re-insert: Map order is the LRU order
   const t = performance.now(), v = make();
