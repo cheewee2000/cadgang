@@ -71,6 +71,12 @@ export function explodeOffsets(bodies, centre, hints) { for (const _ of explodeS
 export function* explodeSteps(bodies, centre, hints = new Map()) {
   const pick = function* (list, keep) { const out = []; for (const P of list) { if (keep(P)) out.push(P); yield; } return out; };   // list.filter(keep), a step a part
   const ray = new THREE.Raycaster(), ix = new Map(bodies.map((m, i) => [m, i]));   // a body's place in the list: looked up in every loop below
+  // TIES. The same part comes with its numbers a float32 step apart (a repeat drawn from the first one's geometry, or
+  // written out in its own place; two exports of one design), and a solve that let that step choose between two equal
+  // gaps or two equal sizes sent the part somewhere else. Within `fuzz` (a couple of dozen such steps at the model's reach:
+  // a quarter of it still let the step decide on a real assembly, twice it read 0.1 mm as nothing 30 m from the origin) two
+  // lengths are the same length, and what then decides does not round: the order of the bodies, or the rule's next test.
+  const fuzz = 2e-6 * bodies.reduce((far, m) => { const b = restBox(m); return Math.max(far, ...b.min.toArray().map(Math.abs), ...b.max.toArray().map(Math.abs)); }, 0);
   const info = [];
   for (const m of bodies) {
     yield;
@@ -87,6 +93,7 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
       const v = (k) => rest(new THREE.Vector3().fromBufferAttribute(pos, idx ? idx[3 * t + k] : 3 * t + k));
       tri.set(v(0), v(1), v(2));
       const n = tri.getNormal(new THREE.Vector3()); if (!n.lengthSq()) continue;
+      if (2 * tri.getArea() <= fuzz * Math.max(tri.a.distanceTo(tri.b), tri.b.distanceTo(tri.c), tri.c.distanceTo(tri.a))) continue;   // a sliver no thicker than the rounding: which way it faces is noise
       pts.push({ p: tri.getMidpoint(new THREE.Vector3()), n });
     }
     info.push({ c: b.getCenter(new THREE.Vector3()), half, r: half.length(), cyl: cylinders(m), pts });
@@ -130,18 +137,26 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
     // 2.2 million rays on a 168-body assembly, most of them at bodies the part could never reach: those are not cast
     const meshes = []; for (const b of among) { const j = ix.get(b); if (!outOfReach(i, j, d, 4 * eps)) meshes.push(probe[j]); }
     if (!meshes.length) return null;
-    let best = null;
+    let min = Infinity; const near = [];
     for (const { p, n } of pts) {
       if (n.dot(d) < lead) continue;   // not a leading face
       // a hair behind the surface along the travel, and a hair inward: a point on a neighbour's edge must not
       // graze its side face (a lid's rim ran along the box's side and read as "walled")
       const o = p.clone().addScaledVector(d, -eps); if (o.distanceToSquared(c) > eps * eps) o.add(c.clone().sub(o).setLength(eps));
       ray.set(o, d);
-      const h = ray.intersectObjects(meshes, false).find((h) => !skip || !skip(h));
-      if (h && (!best || h.distance < best.distance)) { best = h; ray.far = h.distance; }   // only a nearer hit can replace it: the rays after it look no further
+      let first = Infinity;   // this ray's first hit, and any other body's surface lying on it
+      for (const h of ray.intersectObjects(meshes, false)) {
+        if (h.distance > Math.min(first, min) + fuzz) break;
+        if (skip && skip(h)) continue;
+        first = Math.min(first, h.distance); min = Math.min(min, h.distance); near.push(h);
+      }
+      ray.far = min + fuzz;   // only a hit as near can count: the rays after it look no further
     }
     ray.far = Infinity;
-    return best && { gap: Math.max(0, best.distance - eps), object: best.object.body };
+    if (min === Infinity) return null;
+    // the nearest; of several as near (a part resting on two bodies at once), the first in the list of bodies
+    let object = null; for (const h of near) if (h.distance <= min + fuzz && !(ix.get(object) < ix.get(h.object.body))) object = h.object.body;
+    return { gap: Math.max(0, min - eps), object };
   };
   // Contact probes, double-sided: an outward ray from just under a face meets a back face first when that face sits
   // inside another body (a head in its countersink, a thread in its tap drill), a front face within a touch when it rests on one.
@@ -159,7 +174,7 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
       const j = probe2.indexOf(h.object);
       const H = bodies[j].userData.home, fn = H ? h.face.normal.clone().transformDirection(H) : h.face.normal;   // the face's normal is in its geometry's frame
       if (j === housing || (fn.dot(n) < 0 && h.distance > 0.1 * r + eps)) continue;   // a front face beyond a touch: not resting on it
-      if (best < 0 || info[j].r > info[best].r) best = j;
+      if (best < 0 || info[j].r > info[best].r + fuzz || (j < best && info[j].r >= info[best].r - fuzz)) best = j;   // the biggest; of equals, the first
     }
     return best < 0 ? null : bodies[best];
   };
@@ -183,12 +198,12 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
   for (const [i, m] of bodies.entries()) { yield; plan.push((() => {
     const { c, half, r } = info[i];
     const radial = c.clone().sub(centre);
-    const bigger = bodies.filter((o, j) => j !== i && info[j].r >= r);
+    const bigger = bodies.filter((o, j) => j !== i && info[j].r >= r - fuzz);
     const hit = (d) => hitFrom(i, d, bigger);
     const ext = (d) => extOf(half, d);
     const free = (d) => hit(d)?.gap ?? Infinity;
     const len = (d) => Math.max(Math.abs(radial.dot(d.clone().normalize())), 2 * ext(d));
-    const rideOn = (o) => { const j = ix.get(o); return info[j].r > r || j < i ? o : null; };   // no cycles: bigger, ties by order
+    const rideOn = (o) => { const j = ix.get(o); return info[j].r > r + fuzz || j < i ? o : null; };   // no cycles: bigger, ties by order
     const P = { m, i, radial, ext, len, free, hit, cands: [], dir: null, parent: null };
     // what its joint says comes before anything the shape suggests
     const H = hints.get(m);
@@ -202,17 +217,17 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
     if (H && AXIAL.has(H.type)) {
       const plus = H.axis.clone().normalize(), minus = plus.clone().negate(), fp = free(plus), fm = free(minus);
       const away = c.clone().sub(H.parent ? info[bodies.indexOf(H.parent)]?.c ?? centre : centre).dot(plus);   // the side of its parent it already sits on
-      P.dir = fp > fm ? plus : fm > fp ? minus : away >= 0 ? plus : minus;
+      P.dir = fp > fm + fuzz ? plus : fm > fp + fuzz ? minus : away >= -fuzz ? plus : minus;
       P.cands.push(P.dir, P.dir.clone().negate());   // and no other way: the joint cannot move off its axis
       P.joint = true;
       return P;
     }
     // shared cylinder axes with bigger bodies: candidates first, and the rule of first resort
     for (const a of info[i].cyl) for (const j of bodies.keys()) {
-      if (j === i || info[j].r < r) continue;
+      if (j === i || info[j].r < r - fuzz) continue;
       for (const b of info[j].cyl) {
         // the hole may be smaller than the pin: a thread's major in its tap drill (M8 in 7.65), a press fit
-        if (Math.abs(a.axis.dot(b.axis)) < 0.999 || b.r < 0.75 * a.r || b.r > 1.25 * a.r) continue;
+        if (Math.abs(a.axis.dot(b.axis)) < 0.999 || b.r < 0.75 * a.r - fuzz || b.r > 1.25 * a.r + fuzz) continue;
         const off = a.c.clone().sub(b.c); off.addScaledVector(b.axis, -off.dot(b.axis));
         if (off.length() > 0.02 * a.r + 1e-6) continue;   // not on the same line
         // on the line, but is it in THIS bore? the two must overlap along the axis (the facing pocket of
@@ -227,7 +242,7 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
         const own = (d) => hitFrom(i, d, [bodies[j]], lip)?.gap ?? Infinity;
         const fp = own(plus), fm = own(minus);
         const tie = Math.abs(fp - fm) < 0.1 * a.r;   // blocked a hair either way (thread flanks interlocking): neither end is freer
-        const d = !tie && fp > fm ? plus : !tie && fm > fp ? minus : (radial.dot(plus) >= 0 ? plus : minus);
+        const d = !tie && fp > fm ? plus : !tie && fm > fp ? minus : (radial.dot(plus) >= -fuzz ? plus : minus);
         P.cands.push(plus, minus);
         if (!P.dir) {
           // its way out blocked on contact by something bigger (an SMT nut on its board): held there, it rides that
@@ -242,16 +257,16 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
     // paired them): along the shaft, out the freer end. Thin along the axis only — a standoff is not a ring.
     if (!P.dir) for (const a of info[i].cyl) {
       if (2 * ext(a.axis) > 2 * a.r) continue;
-      const shaft = [...bodies.keys()].some((j) => j !== i && info[j].r < r && info[j].cyl.some((b) => {
-        if (Math.abs(a.axis.dot(b.axis)) < 0.999 || b.r < 0.75 * a.r || b.r > 1.25 * a.r) return false;
+      const shaft = [...bodies.keys()].some((j) => j !== i && info[j].r < r - fuzz && info[j].cyl.some((b) => {
+        if (Math.abs(a.axis.dot(b.axis)) < 0.999 || b.r < 0.75 * a.r - fuzz || b.r > 1.25 * a.r + fuzz) return false;
         const off = a.c.clone().sub(b.c); off.addScaledVector(b.axis, -off.dot(b.axis));
         if (off.length() > 0.02 * a.r + 1e-6) return false;
         const t = info[i].c.clone().sub(info[j].c).dot(a.axis);   // through it: the shaft body reaches past the ring both ways
-        return Math.abs(t) + ext(a.axis) < extOf(info[j].half, a.axis);
+        return Math.abs(t) + ext(a.axis) < extOf(info[j].half, a.axis) - fuzz;
       }));
       if (!shaft) continue;
       const plus = a.axis.clone(), minus = a.axis.clone().negate(), fp = free(plus), fm = free(minus);
-      P.dir = fp > fm ? plus : fm > fp ? minus : (radial.dot(plus) >= 0 ? plus : minus);
+      P.dir = fp > fm + fuzz ? plus : fm > fp + fuzz ? minus : (radial.dot(plus) >= -fuzz ? plus : minus);
       P.cands.push(plus, minus);
       break;
     }
@@ -266,7 +281,7 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
     const open = [0, 1, 2].filter((a) => rays.filter((x) => axisOf(x.d) === a).every((x) => x.free > 2 * r));
     if (walled && open.length === 1) {
       const a = open[0];
-      P.dir = new THREE.Vector3().setComponent(a, Math.sign(radial.getComponent(a)) || 1);
+      P.dir = new THREE.Vector3().setComponent(a, radial.getComponent(a) < -fuzz ? -1 : 1);
       P.parent = rideOn(touching[0].h.object);
       return P;
     }
@@ -279,7 +294,7 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
     if (touching.length) {
       const v = new THREE.Vector3();
       for (const x of touching) v.sub(x.d);
-      if (v.lengthSq() === 0) { const a = axisOf(touching[0].d); v.setComponent(a, Math.sign(radial.getComponent(a)) || 1); }
+      if (v.lengthSq() === 0) { const a = axisOf(touching[0].d); v.setComponent(a, radial.getComponent(a) < -fuzz ? -1 : 1); }
       P.dir = v.normalize();
       P.parent = rideOn(touching[0].h.object);   // a part rests on what it touches and moves with it: a screw head on a lid that slides away
       P.leave = touching.find((x) => x.d.dot(P.dir) < -0.5)?.h.object;   // what it backs away from
@@ -287,7 +302,7 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
     }
     const block = radial.lengthSq() > 1e-12 && hit(radial);
     if (block && block.gap <= 2 * r) {
-      const best = rays.reduce((a, b) => (b.free > a.free ? b : a));
+      const best = rays.reduce((a, b) => (b.free > a.free + fuzz ? b : a));
       if (best.free > 2 * r) { P.dir = best.d; P.parent = rideOn(block.object); P.radialLen = Math.max(radial.length(), 2 * r); return P; }
     }
     P.dir = radial.lengthSq() ? radial.clone().normalize() : null;   // the central body stays
@@ -359,7 +374,7 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
       const rel = moving.has(Q) ? v.clone().sub(Q.offset) : v.clone(); if (rel.length() < 0.1 * v.length()) continue;   // same way, a tenth of the drift: not a collision
       if (info[P.i].c.distanceTo(info[Q.i].c) > info[P.i].r + info[Q.i].r + 2 * rel.length()) continue;
       const h = probed(P, Q, rel); if (!h) continue;
-      const g = h.gap - 2 * rel.length(); if (g < worst) { worst = g; by = Q; }
+      const g = h.gap - 2 * rel.length(); if (g < worst - fuzz) { worst = g; by = Q; }
     }
     return { worst, by };
   };
@@ -385,7 +400,7 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
       if (!best || score > best.score) best = c;
       if (!far || c.gap > far.gap) far = c;
     }
-    if (best && best.score >= 0) { if (!best.d.equals(P.dir)) take(P, best.d, best.len); return true; }
+    if (best && best.score >= -fuzz) { if (!best.d.equals(P.dir)) take(P, best.d, best.len); return true; }
     if (!settle) return false;
     if (P.joint) take(P, P.dir, P.len(P.dir));
     else if (far && far.gap > 0) take(P, far.d, Math.min(far.len, far.gap / 2));
@@ -400,19 +415,19 @@ export function* explodeSteps(bodies, centre, hints = new Map()) {
     // A part comes off when its rule's direction takes it clear out of its assembly; one whose way is blocked waits
     // for what blocks it to come off first (a standoff waits for the board under it: it does not slip out sideways).
     // A plain radial is no rule: that part goes when its own travel is clear, and is never re-aimed out.
-    const out = (P) => clearance(P, P.dir.clone().multiplyScalar(Math.max(P.offset.length(), reach(P, P.dir, amongOf(P)) / 2)), amongOf(P), none).worst >= 0;
+    const out = (P) => clearance(P, P.dir.clone().multiplyScalar(Math.max(P.offset.length(), reach(P, P.dir, amongOf(P)) / 2)), amongOf(P), none).worst >= -fuzz;
     // a direction between the axes (away from two touches at once) is a guess: of its candidates, the clearest way out
-    let ready = yield* pick(left, (P) => (P.fallback ? clearance(P, P.offset, amongOf(P), none).worst >= 0 : Math.max(...P.dir.toArray().map(Math.abs)) < 0.95 ? reaim(P, amongOf(P), false, true) : out(P)));
+    let ready = yield* pick(left, (P) => (P.fallback ? clearance(P, P.offset, amongOf(P), none).worst >= -fuzz : Math.max(...P.dir.toArray().map(Math.abs)) < 0.95 ? reaim(P, amongOf(P), false, true) : out(P)));
     // nothing can come off: whatever can leave along another candidate does; else what is clear for its own travel
     // (a knob free to move in its slot); else the clearest candidate for its own travel; else the roomiest, stopping short
     if (!ready.length) ready = yield* pick(left, (P) => !P.fallback && reaim(P, amongOf(P), false, true));
-    if (!ready.length) ready = yield* pick(left, (P) => clearance(P, P.offset, amongOf(P), none).worst >= 0);
+    if (!ready.length) ready = yield* pick(left, (P) => clearance(P, P.offset, amongOf(P), none).worst >= -fuzz);
     if (!ready.length) ready = yield* pick(left, (P) => reaim(P, amongOf(P), false));
     if (!ready.length) ready = yield* pick(left, (P) => reaim(P, amongOf(P), true));
     // moving together: one blocked by another of the round waits, unless they block each other
     const set = new Set(ready), blocked = new Map();
     for (const P of ready) { blocked.set(P, clearance(P, P.offset, ready.filter((Q) => space(Q) === space(P)), set)); yield; }
-    const now = ready.filter((P) => { const b = blocked.get(P); return b.worst >= 0 || !b.by || blocked.get(b.by)?.by === P; });
+    const now = ready.filter((P) => { const b = blocked.get(P); return b.worst >= -fuzz || !b.by || blocked.get(b.by)?.by === P; });
     if (globalThis.process?.env?.EXPLODE_TRACE) for (const P of left) { const b = clearance(P, P.offset, amongOf(P), none); console.error(`[round ${s}] ${P.m.userData.name?.slice(0, 24).padEnd(24)} in ${space(P)?.m.userData.name?.slice(0, 12) ?? 'main'} dir ${P.dir.toArray().map((v) => v.toFixed(2))} len ${P.offset.length().toFixed(1)} ${set.has(P) ? (now.includes(P) ? 'GOES' : 'waits (round-mate ' + blocked.get(P).by?.m.userData.name?.slice(0, 20) + ')') : 'blocked by ' + b.by?.m.userData.name?.slice(0, 24) + ' at ' + b.worst.toFixed(1)}`); }
     for (const P of now.length ? now : ready) { P.stage = Math.min(s, 5); P.round = s; left.delete(P); off.add(P); }
   }

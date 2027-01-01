@@ -243,3 +243,16 @@ test('a block in the corner of a tray comes out of the open top: each way out is
   explodeOffsets([tray, block], new THREE.Vector3(0, 0, 10));
   assert.deepEqual(dir(block), [0, 0, 1]);
 });
+
+test('three of one part in a stack: the last bit of their vertices does not decide where they go', () => {
+  // copies of a part are the same size but for rounding; which of two came out a hair bigger used to pick what each rode on
+  const nudge = (m, s) => { const p = m.geometry.getAttribute('position').array, bits = new Int32Array(p.buffer); for (let i = 0; i < p.length; i++) if (p[i]) bits[i] += ((i * s + s) % 3) - 1; };   // one float32 step up, down or none
+  const solved = (s) => {
+    const bodies = [box(60, 40, 2, 100.3, 50.7, -1), ...[0, 1, 2].map((k) => box(6, 6, 4, 82.3, 50.7, 2 + 4 * k))];
+    if (s) bodies.slice(1).forEach((b, k) => nudge(b, s + k));
+    explodeOffsets(bodies, new THREE.Vector3(100.3, 50.7, 0));
+    return bodies.map((m) => [bodies.indexOf(m.userData.parent), m.userData.stage, ...m.userData.offset.toArray().map((v) => Math.round(v * 10) / 10 + 0)]);
+  };
+  const exact = solved(0);
+  for (let s = 1; s < 12; s++) assert.deepEqual(solved(s), exact, `noise ${s}`);
+});
