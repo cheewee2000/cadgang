@@ -57,25 +57,40 @@ function say(text, isError = false, keep = false) {
   if (text && !isError && !keep) statusTimer = setTimeout(() => { el.textContent = ''; }, 4000);
 }
 
-// Loading bar. A CAD file tessellates on the server in one call with no progress signal, so the bar runs on
-// the clock against how long this file took last time (kept per name); a file never seen before gets a
-// sliding bar. ponytail: time estimate, not real progress — stream per-body progress if loads get long.
+// Loading bar. The native importer says where it is as it goes (progressReal); the bar is then its count. Until it
+// speaks, and for a load that never does (a mesh file, the WASM importer, an import kept from last time), the bar
+// runs on the clock against how long this file took last time (kept per name); a file never seen before gets a
+// sliding bar.
 const LOAD_KEY = 'cadgang-load-ms';
 const loadTimes = (() => { try { return JSON.parse(localStorage.getItem(LOAD_KEY) || '{}'); } catch { return {}; } })();
-let progressTimer = null;
+let progressTimer = null, progressName = null, progressStage = '';
 function progressStart(name, label = `loading ${name}…`) {
   const el = $('#progress'), bar = el.querySelector('.track > div'), est = loadTimes[name], t0 = performance.now();
+  progressName = name; progressStage = '';
   el.querySelector('span').textContent = label;
-  el.hidden = false; el.classList.toggle('guess', !est); bar.style.width = '0%';
+  el.hidden = false; el.classList.toggle('guess', !est); bar.style.width = est ? '0%' : '';   // no inline width on the sliding bar: it beat the stylesheet's, and the bar slid at no width
   clearInterval(progressTimer);
   progressTimer = setInterval(() => {
     const ms = performance.now() - t0;
-    if (est) bar.style.width = `${Math.min(95, 100 * ms / est)}%`;
-    if (ms >= 3000) el.querySelector('span').textContent = `${label} ${Math.floor(ms / 1000)} s`;   // a long import (healing a hard STEP takes a minute) counts up, so it does not look stuck
+    if (est && !progressStage) bar.style.width = `${Math.min(95, 100 * ms / est)}%`;
+    // a long import (healing a hard STEP takes a minute) counts up, so it does not look stuck
+    if (ms >= 3000 || progressStage) el.querySelector('span').textContent = [`${label}${progressStage && ` ${progressStage}`}`, ...(ms >= 3000 ? [`${Math.floor(ms / 1000)} s`] : [])].join(progressStage ? ' · ' : ' ');
   }, 100);
 }
+// What the importer is doing, and the share of the bar each stage gets. Within a stage the bar moves by the importer's
+// own count of parts. ponytail: fixed shares, and parts are not equal (one hard part can be most of a stage): the bar
+// is true about the stage and the count, not about the time left. Shares from this file's last import if that matters.
+const STAGES = { parse: ['reading', 0, 0.15], transfer: ['building parts', 0.15, 0.8], mesh: ['meshing', 0.8, 1] };
+function progressReal({ name, stage, fraction }) {
+  const el = $('#progress'), s = STAGES[stage];
+  if (!s || name !== progressName || el.hidden) return;
+  const counted = stage !== 'parse';   // the STEP text is read in one call that says nothing until it is done: the bar slides
+  progressStage = counted ? `${s[0]} ${Math.round(fraction * 100)}%` : s[0];
+  el.classList.toggle('guess', !counted);
+  el.querySelector('.track > div').style.width = counted ? `${100 * (s[1] + (s[2] - s[1]) * fraction)}%` : '';
+}
 function progressEnd(name, ms) {
-  clearInterval(progressTimer);
+  clearInterval(progressTimer); progressName = null;
   const el = $('#progress'), bar = el.querySelector('.track > div'); el.classList.remove('guess'); bar.style.width = '100%';
   setTimeout(() => { el.hidden = true; bar.style.width = '0%'; }, 300);
   if (name && ms) { loadTimes[name] = ms; try { localStorage.setItem(LOAD_KEY, JSON.stringify(loadTimes)); } catch {} }
@@ -3147,6 +3162,7 @@ document.addEventListener('visibilitychange', focus);
     const msg = JSON.parse(ev.data);
     if (msg.type === 'hello' && msg.version) { if (pageVersion && pageVersion !== msg.version) location.reload(); pageVersion = msg.version; }
     if (msg.type === 'snapshot_request') postSnapshot();
+    if (msg.type === 'importing') progressReal(msg);
     if (msg.type === 'ask' && !follow && msg.subject === subject && model.children.length) answer(msg);
     if (msg.type === 'busy' && subject.split('|').some((p) => p.startsWith(`${msg.dir}/`))) showBusy(msg.what);   // only the windows on that project
     if (msg.type === 'markup_changed' && msg.subject === subject) loadMarkup();

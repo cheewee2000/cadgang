@@ -153,7 +153,7 @@ Softgoods are prompt-authored through `cadgang_softgoods_get` / `cadgang_softgoo
 
 | Endpoint | Description |
 |---|---|
-| `POST /api/view/tessellate?name=…` (raw body) · `?path=/abs/…` | STEP/IGES/BREP → one binary buffer of triangles with B-rep face and body ranges. `&instances=1`: a part the file places more than once is in the triangles once, and each later body names the first and its placement from it (`web/cadbuf.js`) |
+| `POST /api/view/tessellate?name=…` (raw body) · `?path=/abs/…` | STEP/IGES/BREP → one binary buffer of triangles with B-rep face and body ranges. `&instances=1`: a part the file places more than once is in the triangles once, and each later body names the first and its placement from it (`web/cadbuf.js`). While the native importer works on a file the server broadcasts `{type: 'importing', name, stage, fraction}` on `/ws` (stage `parse`, `transfer` or `mesh`; the fraction counts parts), and the page's loading bar follows it |
 | `GET /api/view/file?path=/abs/…` | Raw bytes of a local file (mesh formats parse in the browser) |
 | `GET/PUT /api/view/markup?subject=…` | Markups of one file |
 | `POST /api/view/snapshot` · `GET /api/view/screen?fresh=1` · `GET /api/view/screen.png` | The page posts what it shows; Claude reads it |

@@ -102,6 +102,7 @@ export const TIPS = [
   'In the Mac app, CADgang → Check for Updates… looks for a new version now.',
   'The iPhone and iPad app shows what this Mac has open. A mark drawn there reaches Claude like one drawn here.',
   'Markups, moved parts and joints are saved per file. Save puts them all in one .cadgang project.',
+  'While a big STEP opens, the loading bar says what the importer is doing: reading, building parts, meshing. The percentage counts parts, so one hard part can hold it still for a while.',
 ];
 
 /**

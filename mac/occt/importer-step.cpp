@@ -4,9 +4,20 @@
 #include <TDocStd_Document.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <Interface_Static.hxx>
+#include <Message_ProgressIndicator.hxx>
 
 #include <cstring>
 #include <string>
+
+// cadgang: OCCT's own count of the transfer (every part, every item in it), passed on to the loading bar
+class TransferProgress : public Message_ProgressIndicator
+{
+protected:
+    virtual void Show (const Message_ProgressScope&, const Standard_Boolean) override
+    {
+        Progress ("transfer", GetPosition ());
+    }
+};
 
 ImporterStep::ImporterStep () :
     ImporterXcaf ()
@@ -39,6 +50,7 @@ bool ImporterStep::TransferToDocument (const std::vector<std::uint8_t>& fileCont
 
     STEPControl_Reader& stepReader = stepCafReader.ChangeReader ();
     std::string dummyFileName = "stp";
+    Progress ("parse", 0);   // the STEP text is read in one call that says nothing until it is done
     VectorBuffer inputBuffer (fileContent);
     std::istream inputStream (&inputBuffer);
     IFSelect_ReturnStatus readStatus = stepReader.ReadStream (dummyFileName.c_str (), inputStream);
@@ -54,7 +66,8 @@ bool ImporterStep::TransferToDocument (const std::vector<std::uint8_t>& fileCont
     // only sets edge continuity flags. Nothing here reads them (BRepMesh doesn't), so the mesh is the same. Process-wide static: one import per run.
     Interface_Static::SetRVal ("read.encoderegularity.angle", 0.0);
 
-    if (!stepCafReader.Transfer (document)) {
+    Handle (TransferProgress) progress = new TransferProgress;
+    if (!stepCafReader.Transfer (document, reportProgress ? progress->Start () : Message_ProgressRange ())) {
         return false;
     }
 

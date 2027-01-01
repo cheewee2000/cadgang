@@ -18,6 +18,29 @@
 #include <cstdlib>
 #include <chrono>
 #include <cstdio>
+#include <atomic>
+#include <mutex>
+#include <string>
+
+bool reportProgress = false;
+
+void Progress (const char* stage, double fraction)
+{
+    if (!reportProgress) {
+        return;
+    }
+    // called from the meshing threads, and by OCCT's transfer once for every entity: a line only when it would read differently
+    static std::mutex lock;
+    static std::string lastStage;
+    static int lastPct = -1;
+    const int pct = (int) (fraction * 100);
+    std::lock_guard<std::mutex> guard (lock);
+    if (pct == lastPct && lastStage == stage) {
+        return;
+    }
+    lastPct = pct; lastStage = stage;
+    fprintf (stderr, "P %s %.2f\n", stage, pct / 100.0);
+}
 
 VectorBuffer::VectorBuffer (const std::vector<uint8_t>& v)
 {
@@ -179,11 +202,16 @@ bool TriangulateShape (TopoDS_Shape& shape, const ImportParams& params)
     // per face in flight and took RT v3.14 PCB1's peak from 6.6 GB to 20 GB, for no gain in time. Fewer solids than
     // cores (one big part) keep it, or that part would mesh on one core.
     const Standard_Boolean inner = (int) alone.size () < OSD_Parallel::NbLogicalProcessors ();
+    std::atomic<int> meshed { 0 };   // solids done, for the loading bar
+    Progress ("mesh", 0);
     OSD_Parallel::For (0, (int) alone.size (), [&](int k) {
         BRepMesh_IncrementalMesh (solids (alone[k]), linDeflection, Standard_False, angDeflection, inner);
+        Progress ("mesh", ++meshed / (double) solids.Extent ());
     });
     for (int i = 1; i <= solids.Extent (); i++) {
-        if (shared[i]) BRepMesh_IncrementalMesh (solids (i), linDeflection, Standard_False, angDeflection, Standard_True);
+        if (!shared[i]) continue;
+        BRepMesh_IncrementalMesh (solids (i), linDeflection, Standard_False, angDeflection, Standard_True);
+        Progress ("mesh", ++meshed / (double) solids.Extent ());
     }
     if (getenv ("CADGANG_OCCT_TIMING")) fprintf (stderr, "mesh %d solids (%d shared): %.2f s\n", solids.Extent (), (int) (solids.Extent () - alone.size ()),
         std::chrono::duration<double> (std::chrono::steady_clock::now () - t0).count ());

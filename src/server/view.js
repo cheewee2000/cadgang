@@ -594,7 +594,9 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
       if (packed) fs.utimes(file, new Date(), new Date()).catch(() => {});   // read again: the last to be pruned
       else if (importing.has(key)) ({ packed, timings } = await importing.get(key).then((r) => ({ ...r, timings: { ...r.timings, shared: true } })));
       else {
-        const job = importCadFile(src.buffer, { name: src.name, linearDeflection: deflection, angularDeflection: angular, instances }).then((m) => ({ packed: pack(m), timings: m.timings ?? {} })).finally(() => importing.delete(key));
+        // Where the import is, to every page: the one loading a file of this name moves its loading bar by it (web/view.js progressReal).
+        const onProgress = (stage, fraction) => broadcast({ type: 'importing', name: src.name, stage, fraction });
+        const job = importCadFile(src.buffer, { name: src.name, linearDeflection: deflection, angularDeflection: angular, instances, onProgress }).then((m) => ({ packed: pack(m), timings: m.timings ?? {} })).finally(() => importing.delete(key));
         importing.set(key, job);
         ({ packed, timings } = await job);
         if (file) fs.mkdir(IMPORT_DIR, { recursive: true }).then(() => fs.writeFile(`${file}.tmp`, packed)).then(() => fs.rename(`${file}.tmp`, file)).catch(() => {});   // a cache: never half a file under the real name
