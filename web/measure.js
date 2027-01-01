@@ -566,7 +566,7 @@ export function createMeasure({ THREE, scene, renderer, getCamera, model, layer,
       }
     }
     const footer = document.querySelector('#measures');
-    if (footer) footer.textContent = dims.length ? dims.map(text).join(' · ') : footer.dataset.box ?? footer.textContent;   // the last one removed: back to the size (view.js keeps it in data-box)
+    if (footer) footer.textContent = footer.title = dims.length ? dims.map(text).join(' · ') : footer.dataset.box ?? footer.textContent;   // the last one removed: back to the size (view.js keeps it in data-box)
   }
   function projectLabels() {
     const r = canvas.getBoundingClientRect();

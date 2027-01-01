@@ -316,12 +316,13 @@ header button.ghost, header button.ghost.on { border-color: transparent; }   /* 
 #ctx kbd.remap:hover, #ctx kbd.remap.on { color: var(--ink); text-decoration: underline; }
 #tip { position: fixed; z-index: 21; background: var(--paper); color: var(--ink); border: var(--bw-hair) solid var(--ink); padding: 3px 7px; font-size: var(--fs-12); letter-spacing: var(--ls-label); pointer-events: none; white-space: nowrap; }
 #tip[hidden] { display: none; }
-#measures { flex: 0 1 auto; min-width: 0; }
-#weight { flex: 1 1 auto; min-width: 0; white-space: nowrap; cursor: help; }
+#measures { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }   /* a narrow window: cut short with its whole text in the title, not written over the weight and the buttons */
+#weight { flex: 1 1 auto; min-width: 0; white-space: nowrap; cursor: help; overflow: hidden; text-overflow: ellipsis; }
 footer .foot-tools { display: flex; align-items: center; gap: var(--sp-1); }
 footer button.ghost { font-size: var(--fs-12); padding: 4px 8px; }
 footer select.ghost { font-size: var(--fs-12); padding: 6px 18px 6px 8px; height: auto; background-position: right 5px center; }   /* mm / in: the size of the buttons beside it */
-#stats { flex: 0 0 auto; text-align: right; color: var(--ink-soft); text-transform: uppercase; letter-spacing: var(--ls-label); font-variant-numeric: tabular-nums; }
+#stats { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right;   /* a narrow window: the counts give way before the size and the weight do, whole in the title */
+  color: var(--ink-soft); text-transform: uppercase; letter-spacing: var(--ls-label); font-variant-numeric: tabular-nums; }
 .status { color: var(--ink-soft); font-size: var(--fs-12); min-width: 84px; max-width: 40vw; text-align: right; text-transform: uppercase; letter-spacing: var(--ls-label); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 footer > * { white-space: nowrap; }
 .status.err { color: var(--signal-red); }
