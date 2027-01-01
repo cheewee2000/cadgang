@@ -160,3 +160,9 @@ test('POST /api/view/compare: two paths on this computer in, the change list out
     assert.match((await post({ old, new: path.join(dir, 'gone.step') }))[1].error, /Cannot read/);
   } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Compare with… is a command of the viewer with no hotkey of its own', () => {
+  const line = fs.readFileSync(new URL('../web/view.js', import.meta.url), 'utf8').split('\n').find((l) => l.includes("label: 'Compare with…'"));
+  assert.ok(line, 'the command is in CMDS');
+  assert.ok(!/\bkey:/.test(line), 'no default key: the hotkeys are decided');
+});
