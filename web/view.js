@@ -25,7 +25,7 @@ import { createMarkup } from './markup.js';
 import { parseDxf } from './dxf.js';
 import { creaseEdges } from './edges.js';
 import { readCad, subGeometry, atToMatrix, flatCad, fromRest, atRest, restBox } from './cadbuf.js';
-import { explodeOffsets, radialOffsets, cylinders } from './explode.js';
+import { explodeSteps, radialOffsets, cylinders } from './explode.js';
 import { normalizeJoint, solvePoses, sweepJoints, valueRange, clampValue, pitchFor, turns, eulerOf, planeAxes, JOINT_LABEL } from './joints.js';
 import { renderDrawing } from './drawing.js';
 import { createMeasure, cylinderFit, sphereFit } from './measure.js';
@@ -519,14 +519,15 @@ function listBodies() {
   }
   // Explode vectors: radial at once; the solver (cylinders, contacts, collisions) runs for files small enough
   // (solvable), where its rays and fits do not take seconds.
+  solving = solveDue = null;   // a solve under way was of the bodies as they were before this load
   radialOffsets(movers(), bbox.getCenter(new THREE.Vector3()));
   $('#resetBtn').hidden = model.children.length < 2;
   // The solver's rays and fits took 1.1 s of a 1.25 s load on a 168-body assembly, all before the model was drawn
-  // once. It runs after the first frame: the radial vectors above serve until it lands.
+  // once. It runs after the first frame, a few milliseconds at a time (solveExplode, paced): the radial vectors above serve until it lands.
   if (solvable()) {
     const loaded = model.children[0];
-    solveDue = () => { solveDue = null; if (model.children[0] === loaded) try { solveExplode(); } catch (e) { console.error(e); } };   // a newer load has its own
-    if (+$('#explode').value > 0) solveDue(); else requestAnimationFrame(() => setTimeout(() => solveDue?.(), 0));   // already pulled apart: the parts must not jump a second later
+    const due = solveDue = (paced) => { solveDue = null; if (model.children[0] === loaded) try { solveExplode(paced); } catch (e) { console.error(e); } };   // a newer load has its own
+    if (+$('#explode').value > 0) solveDue(); else requestAnimationFrame(() => setTimeout(() => { if (solveDue === due) due(true); }, 0));   // already pulled apart: the parts must not jump a second later
   }
   // Rows nest under the file's assembly groups (STEP): a group row folds, ticks all it holds, and solos on a click.
   const root = { name: '', kids: new Map(), bodies: [], parent: null };
@@ -731,19 +732,33 @@ function solvable() {
   const tris = all.reduce((t, m) => t + (m.geometry.index ? m.geometry.index.count : m.geometry.getAttribute('position').count) / 3, 0);
   return tris <= 300000 || (n <= 300 && tris <= 2000000);   // past two million triangles the trees the rays walk take seconds to build
 }
-let solveDue = null;   // the solve a load put off until its first frame; anything that needs the vectors now runs it
-function solveExplode() {
+let solveDue = null;   // a solve that has not landed: put off until a load's first frame, or under way. Anything that needs the vectors now calls it, and it is finished on the spot
+let solving = null;    // the solve under way (explodeSteps): a newer one, or a load, takes its place
+// `paced`: a few milliseconds of the solve at a time, so the window answers while a big assembly is worked out (a 116-part
+// assembly of 1.5 million triangles froze it for 6.7 s). The solver reads the bodies at rest and writes them only in its last step, so the page goes on
+// as it is until then, on the radial vectors. `note`: what to say when it lands.
+function solveExplode(paced = false, note) {
   const t0 = performance.now();
   // Solve in the file's own frame: the probes run along x, y and z, and a model turned 45° has no faces on them.
-  // The offsets turn back with the geometry.
+  // The offsets turn back with the geometry. (All at once: the model stands un-turned until it is done.)
   const q = rot.clone(), turned = q.w < 1 - 1e-9;
   if (turned) bakeRot(new THREE.Quaternion());
-  for (const m of model.children) { m.position.set(0, 0, 0); m.quaternion.identity(); m.updateMatrixWorld(true); }
-  explodeOffsets(movers(), bbox.getCenter(new THREE.Vector3()), jointHints());
-  solvedFor = hintSig();
-  if (turned) bakeRot(q);
-  applyExplode();
-  say(`explode vectors solved in ${Math.round(performance.now() - t0)} ms`);
+  const loaded = model.children[0], sig = hintSig();
+  const steps = solving = explodeSteps(movers(), bbox.getCenter(new THREE.Vector3()), jointHints());
+  const run = (ms) => {
+    if (solving !== steps) return;   // a newer solve has taken over
+    if (model.children[0] !== loaded) { solving = null; return; }   // so has a newer file
+    try { for (const end = performance.now() + ms; !steps.next().done;) if (performance.now() >= end) return void setTimeout(run, 0, ms); } catch (e) { solving = solveDue = null; throw e; }
+    solving = solveDue = null;
+    for (const m of model.children) { m.position.set(0, 0, 0); m.quaternion.identity(); m.updateMatrixWorld(true); }
+    solvedFor = sig;
+    if (turned) bakeRot(q);
+    applyExplode();
+    warmRays();   // the solver dropped the ray trees it built: the big bodies get theirs back before the first hover asks
+    say(note ?? `explode vectors solved in ${Math.round(performance.now() - t0)} ms`);
+  };
+  solveDue = () => run(Infinity);
+  run(paced && !turned ? 10 : Infinity);
 }
 // The joints tell the solver how the parts go together: a screw leaves along its axis, a fixed part goes with its parent.
 let solvedFor = '[]', solveTimer = null;
@@ -760,7 +775,7 @@ const hintSig = () => JSON.stringify(joints.map((j) => [j.body, j.parent, j.type
 function resolveForJoints() {
   clearTimeout(solveTimer);
   if (!solvable() || hintSig() === solvedFor) return;
-  solveTimer = setTimeout(() => { try { solveExplode(); say('explode re-solved from the joints'); } catch {} }, 250);
+  solveTimer = setTimeout(() => { try { solveExplode(true, 'explode re-solved from the joints'); } catch {} }, 250);
 }
 // For a headless drive or a console: what the solver decided.
 window.cadgangExplode = () => (solveDue?.(), model.children).map((m) => ({ name: m.userData.name, offset: m.userData.offset?.toArray().map((v) => +v.toFixed(2)), rides: m.userData.parent?.userData.name ?? null, stage: m.userData.stage ?? 0, axis: m.userData.axis ?? null, pull: m.userData.pull == null ? null : +m.userData.pull.toFixed(2), fixStage: m.userData.fixStage ?? null, at: m.position.toArray().map((v) => +v.toFixed(1)), box: (({ min, max }) => [...min.toArray(), ...max.toArray()].map((v) => +v.toFixed(1)))(boxNow(m)) }));
@@ -1358,6 +1373,7 @@ const placeOf = (a) => (a ? { t: new THREE.Vector3(a[0], a[1], a[2]), q: new THR
 
 function applyExplode() {
   const k = ui.mode === 'joint' ? 0 : parseFloat($('#explode').value) / 100;   // in joint mode the assembly is together: only joints move parts
+  if (k > 0) solveDue?.();   // pulled apart while the solve is still under way: it is finished first, so the parts go where they will stay
   const done = new Set(), stages = stageCount();   // counted once: counted per body it was every body squared on each slider step and drag move (5,000 loose parts: 150 ms)
   const place = (m) => {   // the explode offset; a pocketed part rides on the body its pocket is in
     const at = m.userData.exPos ??= new THREE.Vector3();
@@ -1517,6 +1533,7 @@ const rot = new THREE.Quaternion();   // the file's frame → what is on screen
 const rotArr = () => rot.toArray().map((v) => +v.toFixed(6));
 /** Put the geometry (and the solver's offsets) at turn `q`; returns the delta applied. */
 function bakeRot(q) {
+  if (solving) solveDue();   // a solve under way reads the geometry this rewrites: it lands first
   endSoft();   // the cloth session maps the solver to the old turn: the next pull starts one from the cloth as it lies
   const d = q.clone().multiply(rot.clone().invert());
   const M = new THREE.Matrix4().makeRotationFromQuaternion(d);
@@ -1815,6 +1832,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
     if (ui.mode === 'joint' && !j && hit?.body.userData.soft) drag.cloth = { body: hit.body, point: hit.point.clone(), plane: new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()), hit.point) };   // cloth: the hand takes hold of it
     else if (ui.mode === 'joint') { if (j && !(e.metaKey && j.type === 'ball')) drag.joint = { j, offset: e.metaKey, m: bodyOfKey(j.body), hit: hit.body, local: hit.point.clone().applyMatrix4(hit.body.matrixWorld.clone().invert()) }; }   // joint mode: a jointed part turns or slides on its joint, anything else orbits
     else if (hit && slide) {
+      solveDue?.();   // the part slides along its solved way, not the stand-in
       const v = explodeVec(hit.body), full = +$('#explode').value >= 100;
       // fully exploded, a part in a selection carries the others: each slides the same distance along its own axis
       const group = full && selected.has(hit.body) && selected.size > 1 ? [...selected].filter((m) => m.isMesh && moves(m, explodeVec(m))) : null;
@@ -4237,6 +4255,7 @@ function jointCmds(m) {
 }
 function partCmds(m, at) {
   if (!m) return [];
+  solveDue?.();   // the menu names the way the part really goes
   const v = explodeVec(m), i = ['x', 'y', 'z'].reduce((b, _, j) => (Math.abs(v.getComponent(j)) > Math.abs(v.getComponent(b)) ? j : b), 0);
   const auto = moves(m, v) ? ` (${v.getComponent(i) < 0 ? '−' : '+'}${'XYZ'[i]})` : '';
   const set = (axis) => { m.userData.axis = axis; if (!axis) m.userData.pull = undefined; applyExplode(); commit(); };
