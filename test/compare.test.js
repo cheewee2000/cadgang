@@ -127,3 +127,36 @@ test('the tolerances are stated, and come back with the list', () => {
   assert.deepEqual(Object.keys(TOL), ['volume', 'area', 'length', 'mm', 'lie', 'facets', 'overlap']);
   assert.ok(compareBodies([], []).same);
 });
+
+test('POST /api/view/compare: two paths on this computer in, the change list out', async () => {
+  const { default: express } = await import('express');
+  const { viewRouter } = await import('../src/server/view.js');
+  const { toBinarySTL } = await import('../src/core/stl.js');
+  const os = await import('node:os'), path = await import('node:path'), { fileURLToPath } = await import('node:url');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cadgang-compare-'));
+  const app = express();
+  app.use(express.json());
+  app.use('/api/view', viewRouter({ dataDir: dir }));
+  app.use((err, req, res, next) => res.status(err.status || 500).json({ error: err.message }));   // as src/server/index.js answers
+  const server = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
+  const post = async (body, headers = {}) => { const r = await fetch(`http://127.0.0.1:${server.address().port}/api/view/compare`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) }); return [r.status, await r.json()]; };
+  try {
+    const old = fileURLToPath(fixture('compare-old.step')), neu = fileURLToPath(fixture('compare-new.step'));
+    let [status, r] = await post({ old, new: neu });
+    assert.equal(status, 200);
+    assert.deepEqual(r.files, { old, new: neu });
+    assert.deepEqual(kinds(r), ['changed plate', 'moved clip', 'renamed lid', 'added rib', 'removed pin']);
+    // a file against itself
+    [status, r] = await post({ old, new: old });
+    assert.deepEqual([status, r.same, r.counts.unchanged], [200, true, 6]);
+    // an STL is one body
+    const stl = (name, mesh) => { const p = path.join(dir, name); fs.writeFileSync(p, Buffer.from(toBinarySTL(mesh.positions, Uint32Array.from({ length: mesh.positions.length / 3 }, (_, i) => i)))); return p; };
+    [status, r] = await post({ old: stl('a.stl', box(10, 10, 10)), new: stl('b.stl', box(10, 10, 12)) });
+    assert.deepEqual([status, r.changes.length, r.changes[0].change, r.changes[0].volume.delta], [200, 1, 'changed', 200]);
+    // paths are for this computer: not through a proxy, not relative, and with nothing on screen both are needed
+    assert.equal((await post({ old, new: neu }, { 'X-Forwarded-For': '203.0.113.9' }))[0], 403);
+    assert.equal((await post({ old: 'compare-old.step', new: neu }))[0], 400);
+    assert.match((await post({ old }))[1].error, /No file is on screen/);
+    assert.match((await post({ old, new: path.join(dir, 'gone.step') }))[1].error, /Cannot read/);
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
