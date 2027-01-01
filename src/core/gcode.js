@@ -4,7 +4,9 @@
  * hole drilled, a line engraved on itself; each in equal passes down to depth, with tabs holding a part that is cut
  * through. Holes and pockets go first and the outsides last, so a part is held until its own last cut.
  *
- * The output is lines only (G0/G1, no arcs, no cutter compensation) in mm, so GRBL, Mach3 and LinuxCNC all run it.
+ * The output is lines only (G0/G1, no cutter compensation) in mm, so GRBL, Mach3 and LinuxCNC all run it. With `arcs`
+ * the stretches of a cut that lie on a circle go out as G2/G3 instead (fitArcs): a shorter file and a smoother cut, for
+ * a controller known to take arcs with I and J measured from the arc's start (the file sets G91.1).
  * X0 Y0 is a corner (or the middle) of the drawing. Z0 is the top of the stock, or the bed under it (`zZero: 'bottom'`,
  * as a shop that zeros on its spoilboard has it). With `air` every Z is lifted so the deepest cut runs 2 mm above the
  * stock: the way to watch a first run without cutting anything.
@@ -13,8 +15,8 @@
  *
  * ponytail: no ramping in (plunges straight, so the bit must cut at its centre), no V-carving, no 3D surfacing; add them
  * when someone's part needs them.
- * ponytail: arcs come from web/dxf.js as 72 lines to a full circle whatever the radius, so the cut runs inside the true
- * curve by 0.1% of the radius (0.3 mm at 300 mm); give parseDxf a chord tolerance when a part needs closer.
+ * A circle or arc in the drawing is read as lines that stand no more than CHORD off it, whatever its radius.
+ * ponytail: ellipses and splines are still 96 lines a turn and 24 a span (web/dxf.js); give them the chord when a part needs it.
  */
 import * as THREE from 'three';
 import { NURBSCurve } from '../../web/vendor/jsm/curves/NURBSCurve.js';
@@ -23,6 +25,7 @@ import { parseDxf } from '../../web/dxf.js';
 
 const UNITS = { 1: 25.4, 2: 304.8, 4: 1, 5: 10, 6: 1000 };   // $INSUNITS → mm
 const S = 1000;                                              // Clipper works in whole numbers: µm
+const CHORD = 0.005;                                         // mm a line may stand off the drawing's arc
 export const OPS = ['profile', 'pocket', 'drill', 'engrave', 'skip'];
 export const ORIGINS = ['lower-left', 'lower-right', 'upper-left', 'upper-right', 'center', 'drawing'];
 /** Where zero is, in words, for the file's header and the tool's answer. */
@@ -33,7 +36,7 @@ export function readDrawing(text, { units } = {}) {
   const code = /\$INSUNITS\s*\r?\n\s*70\s*\r?\n\s*(\d+)/.exec(text)?.[1];
   const scale = units === 'in' ? 25.4 : units === 'mm' ? 1 : UNITS[code] ?? 1;
   const unitsFrom = units ? 'given' : UNITS[code] ? 'drawing' : 'assumed mm';
-  const { parts, skipped } = parseDxf(text, { THREE, NURBSCurve });
+  const { parts, skipped } = parseDxf(text, { THREE, NURBSCurve, chord: CHORD / scale });
   const layers = parts.map(({ name, lines }) => {
     const segs = [];
     for (let i = 0; i < lines.length; i += 6) segs.push([[lines[i] * scale, lines[i + 1] * scale], [lines[i + 3] * scale, lines[i + 4] * scale]]);
@@ -223,21 +226,77 @@ export function writeGcode(job, o, meta = {}) {
     `(feed ${o.feed} mm/min, plunge ${job.plunge} mm/min)`,
     ...(o.air ? [`(AIR RUN: every Z is ${f(job.deepest + 2)} mm higher, so nothing is cut)`] : []),
     'G21 G90 G17 G94',
+    ...(o.arcs ? ['G91.1 (arcs: I and J are measured from the start of the arc)'] : []),
     `G0 Z${f(job.safe + lift)}`,
     ...(o.rpm ? [`M3 S${Math.round(o.rpm)}`, 'G4 P3'] : ['(start the spindle, then resume)', 'M0']),
   ];
-  const body = [];
+  const body = [], arcs = o.arcs ? arcMoves(job.moves) : new Map();
   let last = {}, feed = null;
   for (const m of job.moves) {
-    const w = [m.g === 0 ? 'G0' : 'G1'];
-    if (m.x !== last.x) w.push(`X${f(m.x)}`);
-    if (m.y !== last.y) w.push(`Y${f(m.y)}`);
-    if (m.z !== last.z) w.push(`Z${f(m.z + lift)}`);
+    const arc = arcs.get(m);
+    if (arc === 'within') continue;   // a point along an arc: the arc's own line covers it
+    const w = [m.g === 0 ? 'G0' : arc ? (arc.cw ? 'G2' : 'G3') : 'G1'];
+    if (arc) w.push(`X${f(m.x)}`, `Y${f(m.y)}`, `I${f(arc.cx - last.x)}`, `J${f(arc.cy - last.y)}`);
+    else {
+      if (m.x !== last.x) w.push(`X${f(m.x)}`);
+      if (m.y !== last.y) w.push(`Y${f(m.y)}`);
+      if (m.z !== last.z) w.push(`Z${f(m.z + lift)}`);
+    }
     if (w.length === 1) continue;
     if (m.g === 1 && m.f !== feed) { w.push(`F${f(m.f)}`); feed = m.f; }
     body.push(w.join(' ')); last = m;
   }
   return [...head, ...body, ...(o.rpm ? ['M5'] : []), `G0 X0 Y0`, 'M30', ''].join('\n');
+}
+
+/**
+ * The stretches of a path that lie on one circle, for G2/G3: [{ from, to, cx, cy, cw }] (indices into pts). An arc holds
+ * at least four points, each within tol of it, turns one way for at most half a turn, and no line it replaces stood more
+ * than tol off it: so a hexagon drawn as a hexagon stays one, and only what was already an arc in all but name is written as one.
+ */
+export function fitArcs(pts, tol = 0.01) {
+  const out = [];
+  for (let i = 0; i + 3 < pts.length;) {
+    let best = null;
+    for (let j = i + 3; j < pts.length; j++) {
+      const c = onCircle(pts, i, j, tol);
+      if (!c) break;
+      best = { from: i, to: j, ...c };
+    }
+    if (best) { out.push(best); i = best.to; } else i++;
+  }
+  return out;
+}
+function onCircle(pts, i, j, tol) {
+  const [ax, ay] = pts[i], [bx, by] = pts[(i + j) >> 1], [ex, ey] = pts[j];
+  const d = 2 * (ax * (by - ey) + bx * (ey - ay) + ex * (ay - by));
+  if (Math.abs(d) < 1e-9) return null;   // in a line
+  const a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, e2 = ex * ex + ey * ey;
+  const cx = (a2 * (by - ey) + b2 * (ey - ay) + e2 * (ay - by)) / d, cy = (a2 * (ex - bx) + b2 * (ax - ex) + e2 * (bx - ax)) / d;
+  const R = Math.hypot(ax - cx, ay - cy), cw = d < 0;
+  let sweep = 0;
+  for (let k = i; k <= j; k++) {
+    if (Math.abs(Math.hypot(pts[k][0] - cx, pts[k][1] - cy) - R) > tol) return null;
+    if (k === j) break;
+    const ux = pts[k][0] - cx, uy = pts[k][1] - cy, vx = pts[k + 1][0] - cx, vy = pts[k + 1][1] - cy, L = Math.hypot(vx - ux, vy - uy);
+    if ((ux * vy - uy * vx < 0) !== cw || L > 2 * R || R - Math.sqrt(R * R - L * L / 4) > tol) return null;   // turns back, or a line too long to pass for the arc
+    sweep += 2 * Math.asin(L / (2 * R));
+  }
+  return sweep <= Math.PI + 1e-9 ? { cx, cy, cw } : null;
+}
+/** Which moves of a job end an arc ({ cx, cy, cw }) and which lie along one ('within'): cuts at one depth and one feed only. */
+function arcMoves(moves) {
+  const out = new Map();
+  for (let a = 0; a + 1 < moves.length;) {
+    let b = a + 1;
+    while (b < moves.length && moves[b].g === 1 && moves[b].z === moves[a].z && moves[b].f === moves[a + 1].f) b++;
+    for (const arc of fitArcs(moves.slice(a, b).map((m) => [m.x, m.y]))) {
+      for (let k = arc.from + 1; k < arc.to; k++) out.set(moves[a + k], 'within');
+      out.set(moves[a + arc.to], arc);
+    }
+    a = Math.max(b - 1, a + 1);
+  }
+  return out;
 }
 
 /** How long the cutting takes at the feeds given, in minutes (moves between cuts not counted). */

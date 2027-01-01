@@ -578,3 +578,35 @@ export function checkCellResult(value, id) {
 }
 
 export { brep, q, assert };
+
+/**
+ * A dry run of a cell: the program runs once against stand-ins, so a call to something the API does not have is
+ * refused before any geometry is built. The real run reaches a misspelt `brep.filet` only after every op above it.
+ *
+ * Every API function is `phantom`, which takes any call, member or arithmetic and gives itself back; params are the
+ * cell's own defaults. One finding counts: the program called a name a namespace lacks, which throws the same way
+ * for real. Anything else the dry run throws says nothing, because stand-ins send the program's own logic down paths
+ * the real values would not take.
+ * ponytail: the names on the namespaces only. Methods of a query or a sketch, argument counts and option keys are
+ * not checked: a type checker over the API if those turn out to be what fails.
+ */
+const phantom = new Proxy(function () {}, {
+  get: (_, k) => (k === Symbol.toPrimitive ? () => 1 : k === Symbol.iterator ? function* () { for (let i = 0; i < 8; i++) yield phantom; } : k === 'then' ? undefined : phantom),
+  apply: () => phantom, construct: () => phantom, has: () => true,
+});
+const standIn = (v) => (typeof v === 'function' ? phantom : v && typeof v === 'object' ? Object.freeze(Object.fromEntries(Object.keys(v).map((k) => [k, standIn(v[k])]))) : v);
+const anyKey = new Proxy({}, { get: () => phantom, has: () => true });
+const DRY_MS = 250;
+let real = null, dry = null;
+export function dryRunCell(compiled) {
+  real ??= cellApi({});
+  dry ??= { ...standIn(real), input: phantom, inputs: anyKey, sel: anyKey };
+  let message;
+  try { compiled.run(Object.freeze({ ...dry, p: Object.freeze({ ...compiled.params }) }), DRY_MS); return; } catch (err) { message = String(err.message); }
+  const [, ns, name, line] = message.match(/\b(\w+)\.(\w+) is not a function(?: \(line (\d+)\))?$/) ?? [];
+  const has = real[ns];
+  if (!has || typeof has !== 'object' || name in has) return;
+  const elsewhere = Object.keys(real).filter((k) => real[k] && typeof real[k] === 'object' && name in real[k]).map((k) => `${k}.${name}`);
+  throw new GraphError(`Cell '${compiled.id}'${line ? ` line ${line}` : ''}: ${ns}.${name} is not in the cell API`
+    + `${elsewhere.length ? ` (there is ${elsewhere.join(', ')})` : ''}. ${ns} has: ${Object.keys(has).sort().join(', ')}`);
+}

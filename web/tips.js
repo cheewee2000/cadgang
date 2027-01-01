@@ -81,6 +81,7 @@ export const TIPS = [
   '{Explode all / none} explodes the whole model or puts it back together. {Explode more} and {Explode less} go in steps.',
   'Exploded, a part you drag takes the parts on it along, and its markups.',
   'In Explode mode, right-click a part for its explode direction: auto, or a face you pick.',
+  'Right-click a face and choose Section here: the cut lands on that face, and a drag on the cut goes on into the part.',
   'Joint types: Revolute, Slider, Screw, Cylindrical, Planar, Ball and Fixed. The menu puts the one the two faces suggest first.',
   'A sliding or turning joint shows its range as a dashed track. Drag the dot at either end to set a limit; double-click the dot to free it.',
   'In Joint mode, ⌘-drag a part to set its joint\'s offset along the axis.',
@@ -90,6 +91,8 @@ export const TIPS = [
   // files and the app
   '{Send selected to Bambu Studio} sends the selected parts to Bambu Studio, placed as they sit now.',
   '{Save project as…} saves the project under a new name.',
+  'Save review report, in the right-click menu, puts one file on the Desktop: the view as it is and every note under it, with the part it is on and whether it is done.',
+  'Copy parts list, in the right-click menu, copies a bill of materials: each part with its count, material, finish and weight. Paste it into a spreadsheet.',
   '{Redo} brings back what {Undo} took away.',
   'A file opened from disk reloads by itself when it changes: export again from your CAD and the view stays where it was.',
   'Recent, in the header, lists the files you opened lately.',
@@ -103,6 +106,7 @@ export const TIPS = [
   'The iPhone and iPad app shows what this Mac has open. A mark drawn there reaches Claude like one drawn here.',
   'Markups, moved parts and joints are saved per file. Save puts them all in one .cadgang project.',
   'Compare with…, in the right-click menu, lays another revision of the file over this one: red is only in the old one, green only in the new, and a panel lists each body that moved, changed, came or went. Claude gets the same list from cadgang_compare.',
+  'A model that turns slowly is drawn lighter while you move it (no edges, softer) and in full when you stop. Fast orbit in the right-click menu turns that off.',
 ];
 
 /**

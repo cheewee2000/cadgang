@@ -23,10 +23,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { GraphError } from './errors.js';
-import { compileCell, normalizeParams } from './sandbox.js';
+import { compileCell as compileOnly, normalizeParams } from './sandbox.js';
 import { importStamp } from './ops.js';
-import { cellApi, checkCellResult, clearMeasureMemo, clearShapeMemo, childKeys, adoptChildren, keptShape, cellShapes } from './cellapi.js';
+import { cellApi, dryRunCell, checkCellResult, clearMeasureMemo, clearShapeMemo, childKeys, adoptChildren, keptShape, cellShapes } from './cellapi.js';
 import { trackBrepShape, nameParts, partsOf, setParts, brepHeapBytes, BREP_ROOM_BYTES, beginBrepScope, settleBrep, progress, brepToBuffer, brepFromBuffer } from './brep.js';
+
+/** Compile, then dry-run: a program that calls what the API lacks is refused here, before it lands or builds. */
+function compileCell(code, opts) { const compiled = compileOnly(code, opts); dryRunCell(compiled); return compiled; }
 
 const CELL_ID = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const PROMPT_LIMIT = 20000;
