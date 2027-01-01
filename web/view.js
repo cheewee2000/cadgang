@@ -39,6 +39,7 @@ import { createPlanes } from './planes.js';
 import { turnAbout as turnOrbit, yawPitchOf, offsetOf } from './orbitmath.js';
 import { createSoftGrab } from './softgrab.js';
 import { TIPS, pickTip } from './tips.js';
+import { reviewReport } from './report.js';
 
 const $ = (s) => document.querySelector(s);
 const ui = { edges: true, wire: false, grid: true, ruler: false, units: 'mm', look: 'shaded', ortho: false, flat: false, color: false, mode: 'explode' };   // mode: what a drag and the right-click menu do to a part: 'explode' slides it out, 'joint' moves it on its joint // flat: a 2D drawing is open
@@ -3647,6 +3648,28 @@ function capture() {
   saveCapture(url, size);
 }
 let shooting = false;
+// SAVE REVIEW REPORT: one HTML file on the Desktop with the view as it is drawn now and, under it, every note: what it
+// says, the part it is on, when it was written and whether Claude has done it. A file to mail to whoever was not in the room.
+// ponytail: one picture of the whole view, not one per note; frame each note's own view when a review needs close-ups.
+async function saveReport() {
+  if (!bbox) return say('open a file first', true);
+  viewport.classList.add('capture'); frame();
+  let png; try { png = markup.snapshot(); } finally { viewport.classList.remove('capture'); frame(); }
+  const notes = markup.items.filter((i) => i.text).map((i) => ({ text: i.text, on: i.body ? labelOfKey(i.body) : '', at: i.at ? new Date(i.at).toLocaleString() : '', status: i.done ? 'done' : i.working ? 'with Claude' : 'open' }));
+  const name = shotName().replace(/\.png$/, '_review.html');
+  const html = reviewReport({ title: $('#fileName').textContent || 'cadgang', when: new Date().toLocaleString(), png, notes, drawn: markup.items.length - notes.length });
+  if (follow || window.cadgangServerless) {   // no Mac of the viewer's own behind this page: a download
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([html], { type: 'text/html' })), download: name });
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    return say(`saved ${name}`);
+  }
+  try {
+    const r = await fetch(`api/view/capture?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'text/html' }, body: html });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    say(`saved to Desktop: ${d.name} (${notes.length} ${notes.length === 1 ? 'note' : 'notes'})`);
+  } catch (e) { say(`report not saved: ${e.message}`, true); }
+}
 window.cadgangRenderShotProgress = (n, want) => {
   const el = $('#progress');
   el.hidden = false; el.classList.remove('guess'); el.querySelector('.track > div').style.width = `${100 * n / want}%`;
@@ -3926,6 +3949,7 @@ const CMDS = [
   { key: 'f', shift: true, label: 'Full scale (1:1)', run: fullScale, btn: '#fullBtn', on: isFull },
   { key: 'l', label: 'Next look', btn: '#look', run: () => { const s = $('#look'); s.selectedIndex = (s.selectedIndex + 1) % s.options.length; s.dispatchEvent(new Event('change', { bubbles: true })); } },
   { key: 'c', shift: true, label: 'Capture to Desktop', run: capture, btn: '#captureBtn' },
+  { label: 'Save review report', run: saveReport },
   { key: 'm', label: 'Measure', run: () => setMeasure(!measure.on), btn: '#measureBtn', on: () => measure.on },
   { sep: true },
   ...BODY_CMDS.map((c) => ({ ...c, label: { h: 'Hide selected', t: 'Selected transparent', s: 'Show only selected' }[c.shift ? '' : c.key] ?? c.label })),

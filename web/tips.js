@@ -90,6 +90,7 @@ export const TIPS = [
   // files and the app
   '{Send selected to Bambu Studio} sends the selected parts to Bambu Studio, placed as they sit now.',
   '{Save project as…} saves the project under a new name.',
+  'Save review report, in the right-click menu, puts one file on the Desktop: the view as it is and every note under it, with the part it is on and whether it is done.',
   '{Redo} brings back what {Undo} took away.',
   'A file opened from disk reloads by itself when it changes: export again from your CAD and the view stays where it was.',
   'Recent, in the header, lists the files you opened lately.',
