@@ -16,6 +16,12 @@ echo "5ecf094ec6b12d5413dfb851d8c3590c354058aee556e32e408bdfbf8c357d57  occt-7.9
 rm -rf OCCT-7_9_3 && tar xzf occt-7.9.3.tar.gz
 sed -i '' '/add_definitions(-DOCC_CONVERT_SIGNALS)/d' OCCT-7_9_3/adm/cmake/occt_defs_flags.cmake
 ! grep -q OCC_CONVERT_SIGNALS OCCT-7_9_3/adm/cmake/occt_defs_flags.cmake
+# cadgang: every B-spline surface evaluation zero-fills a 21.6 KB work array (`poles[...]{}`). That memset was 22 to
+# 32% of a STEP transfer that has to compute pcurves (a mechanical assembly exported without them). Nothing was found
+# to read the zeros: without the `{}`, and with the array filled with NaN instead, the importer writes the same bytes
+# on eight large files.
+sed -i '' 's/^  Standard_Real poles\[4 \* (25 + 1) \* (25 + 1)\]{};$/  Standard_Real poles[4 * (25 + 1) * (25 + 1)];/' OCCT-7_9_3/src/BSplSLib/BSplSLib.cxx
+grep -q '^  Standard_Real poles\[4 \* (25 + 1) \* (25 + 1)\];$' OCCT-7_9_3/src/BSplSLib/BSplSLib.cxx
 # Only the toolkits build.sh ends up linking (bin/lib); each pulls in its own dependencies.
 TK="TKDESTEP TKDEIGES TKXCAF TKVCAF TKCAF TKLCAF TKCDF TKMesh TKShHealing TKBool TKBO TKPrim TKHLR TKTopAlgo TKGeomAlgo TKV3d TKService"
 cmake -S OCCT-7_9_3 -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DBUILD_LIBRARY_TYPE=Shared \
