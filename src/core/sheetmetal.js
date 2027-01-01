@@ -487,7 +487,7 @@ class Part {
       const a = f.parts[i].d.boundingBox, b = f.parts[j].d.boundingBox, [A, B] = [a.bounds, b.bounds];
       if (A[1][0] <= B[0][0] + 0.01 || B[1][0] <= A[0][0] + 0.01 || A[1][1] <= B[0][1] + 0.01 || B[1][1] <= A[0][1] + 0.01) continue;
       let hit = false;
-      try { const x = f.parts[i].d.clone().intersect(f.parts[j].d.clone()); const xb = x.boundingBox; hit = xb.width > 0.01 && xb.height > 0.01; } catch { hit = false; }
+      try { const x = f.parts[i].d.clone().intersect(f.parts[j].d.clone()); const xb = x.boundingBox; hit = Number.isFinite(xb.width) && xb.width > 0.01 && xb.height > 0.01; } catch { hit = false; }   // nothing in common: replicad 1.x gives the empty drawing an infinite box (0.23 threw)
       if (hit) overlaps.push(`${f.parts[i].id} / ${f.parts[j].id}`);
     }
     rows.push({ label: `${this.name}: flat pieces clear of each other${overlaps.length ? ': ' + overlaps.join(', ') : ''}`, ok: !overlaps.length, value: overlaps.length, limit: 0 });
