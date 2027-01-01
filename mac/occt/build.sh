@@ -14,19 +14,20 @@ LIBS=$(cd "$OC/lib" && ls libTK*.dylib | grep -E '^libTK[A-Za-z]+\.dylib$' | sed
 clang++ -std=c++17 -O2 -I"$OC/include/opencascade" *.cpp -L"$OC/lib" $LIBS -Wl,-dead_strip_dylibs \
   -Wl,-rpath,@executable_path/lib -o "$OUT/cadgang-occt"
 rm -rf "$OUT/lib"; mkdir -p "$OUT/lib"
-# Walk the dependency tree: @rpath names resolve in OCCT's lib dir, absolute ones are Homebrew's.
-queue=("$OUT/cadgang-occt")
+# Walk the dependency tree: an @rpath name resolves beside the library that asks for it (Homebrew's libbrotlidec names
+# its own libbrotlicommon that way), else in OCCT's lib dir; absolute ones are Homebrew's. from: where each came from.
+queue=("$OUT/cadgang-occt"); from=("$OC/lib")
 while [ ${#queue[@]} -gt 0 ]; do
-  f=${queue[0]}; queue=("${queue[@]:1}")
+  f=${queue[0]}; at=${from[0]}; queue=("${queue[@]:1}"); from=("${from[@]:1}")
   for dep in $(otool -L "$f" | tail -n +2 | awk '{print $1}' | grep -v -E '^(/usr/lib|/System)'); do
     base=$(basename "$dep")
     [ "$dep" = "$(otool -D "$f" | tail -1)" ] && continue
     if [ ! -e "$OUT/lib/$base" ]; then
-      src=$dep; [[ $dep == @rpath/* ]] && src="$OC/lib/$base"
+      src=$dep; if [[ $dep == @rpath/* ]]; then src="$at/$base"; [ -e "$src" ] || src="$OC/lib/$base"; fi
       cp -L "$src" "$OUT/lib/$base"; chmod u+w "$OUT/lib/$base"
       install_name_tool -id "@rpath/$base" "$OUT/lib/$base" 2>/dev/null
       install_name_tool -add_rpath @loader_path "$OUT/lib/$base" 2>/dev/null || true
-      queue+=("$OUT/lib/$base")
+      queue+=("$OUT/lib/$base"); from+=("$(dirname "$src")")
     fi
     [[ $dep == @rpath/* ]] || install_name_tool -change "$dep" "@rpath/$base" "$f" 2>/dev/null
   done

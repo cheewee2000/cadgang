@@ -40,6 +40,8 @@ import { turnAbout as turnOrbit, yawPitchOf, offsetOf } from './orbitmath.js';
 import { createSoftGrab } from './softgrab.js';
 import { TIPS, pickTip } from './tips.js';
 import { reviewReport } from './report.js';
+import { partsList, partsTsv } from './bom.js';
+import { recentLabel } from './recent.js';
 
 const $ = (s) => document.querySelector(s);
 const ui = { edges: true, wire: false, grid: true, ruler: false, units: 'mm', look: 'shaded', ortho: false, flat: false, color: false, mode: 'explode' };   // mode: what a drag and the right-click menu do to a part: 'explode' slides it out, 'joint' moves it on its joint // flat: a 2D drawing is open
@@ -974,6 +976,25 @@ function finishFacts(m, src = m.userData) {
   const named = /\(([^()]+)\)\s*$/.exec(fileName)?.[1];   // Fusion: "Plastic - Matte (White)"
   return { name: fileName, finish: finishWord(fileName, rough, metal), color: rgb, colorText: (!tint && named && !/\d/.test(named)) ? named : colorName(rgb) || 'Colour' };
 }
+/** A body's finish as its row says it: its faces' when they differ ("3 finishes"), the one chosen for it, the one its name gives. */
+function rowFinish(m) {
+  const groups = m.userData.groups?.filter((g) => g.name) ?? [];
+  const f = groups.length > 1 ? { ...finishFacts(m, groups[0]), finish: `${groups.length} finishes` } : finishFacts(m, groups[0] ?? m.userData);
+  if (m.userData.finish) f.finish = FINISHES[m.userData.finish].label;
+  else if (nameFinish(m.userData.name)) f.finish = FINISHES[nameFinish(m.userData.name).key].label;
+  return f;
+}
+/** The parts list (a bill of materials) of the selection, or of what is shown, on the clipboard. */
+function copyPartsList() {
+  const ms = (selected.size ? sel() : model.children).filter((m) => m.visible && !m.isLine);
+  if (!ms.length) return say('nothing shown to list', true);
+  const rows = partsList(ms.map((m) => {
+    const name = labelOf(m), f = rowFinish(m);
+    return { name, part: m.userData.label || stem(m.userData.name.replace(/_part$/, '')), material: MATERIALS[materialOf(m)]?.label ?? materialOf(m), finish: f.finish, color: f.colorText, grams: gramsOf([m]) };
+  }));
+  copyText(partsTsv(rows));
+  say(`parts list copied: ${rows.length} ${rows.length === 1 ? 'line' : 'lines'} for ${ms.length} ${ms.length === 1 ? 'body' : 'bodies'}. Paste it into a spreadsheet`);
+}
 const hexOfRGB = (rgb) => `#${new THREE.Color().setRGB(...rgb, THREE.SRGBColorSpace).getHexString(THREE.SRGBColorSpace)}`;
 /**
  * The colour menu a swatch opens: the colours the model already uses (each body's, as its row shows it), then
@@ -1081,10 +1102,7 @@ function paintFinishes() {
     const guess = !picked && !m.userData.material && !(m.userData.groups ?? []).some((g) => g.name);
     sel.classList.toggle('guess', guess);
     sel.title = guess ? 'A guess from its name (the file names no material): click to choose one' : picked ? 'Your choice: click to change it' : `The file says ${m.userData.material || 'its finishes'}: click to choose another`;
-    const groups = m.userData.groups?.filter((g) => g.name) ?? [];
-    const f = groups.length > 1 ? { ...finishFacts(m, groups[0]), finish: `${groups.length} finishes` } : finishFacts(m, groups[0] ?? m.userData);
-    if (m.userData.finish) f.finish = FINISHES[m.userData.finish].label;
-    else if (nameFinish(m.userData.name)) f.finish = FINISHES[nameFinish(m.userData.name).key].label;
+    const f = rowFinish(m);
     const bits = el.querySelector('.bits');
     if (bits.contains(document.activeElement)) continue;   // a list or picker open in it: leave it be
     bits.replaceChildren(finishBits(f, m));
@@ -1905,7 +1923,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     else if (p) selectBodies([p.body], 'set', selected.size === 1 && selected.has(p.body) && subSel !== p.group ? p.group : null);   // a click on the part already selected goes in to the finish under it; again, back out
     else { selectBodies([], 'set'); planes.select(null); }
   }
-  if (e.button === 2 && still) showMenu(e.clientX, e.clientY, partAt(e)?.body);
+  if (e.button === 2 && still) { const at = partAt(e); showMenu(e.clientX, e.clientY, at?.body, at); }
   if (drag?.limit) renderJoints();   // the min/max fields take the dragged limit
   if (drag?.cloth?.on) soft?.release();
   if (drag?.triad?.plane) planes.keep();   // the plane stays where the triad left it
@@ -1946,7 +1964,8 @@ function partAt(e) {
   const h = raycaster.intersectObjects(model.children, true).find((h) => h.object.isMesh && h.object.visible && h.object.parent.visible && (!section.axis || section.plane.distanceToPoint(h.point) > -1e-6));
   if (!h) return null;
   const body = model.children.includes(h.object) ? h.object : h.object.parent;
-  return body.isMesh ? { body, point: h.point, group: (h.object === body && body.userData.groups?.[h.face?.materialIndex]) || null } : null;
+  const normal = h.object === body && h.face ? h.face.normal.clone().transformDirection(body.matrixWorld) : null;   // the way the face looks (a cap has none of the body's)
+  return body.isMesh ? { body, point: h.point, normal, group: (h.object === body && body.userData.groups?.[h.face?.materialIndex]) || null } : null;
 }
 // World units the plane moves per pixel of pointer travel in x and y: one unit
 // along the axis, projected to screen at the grabbed cap point, then inverted.
@@ -2550,6 +2569,17 @@ function updateSection() {
 }
 // Calling up a section (its button or key) starts on the default side: for X and Y that is the side Invert used to give, for Z as before.
 // Invert (I) holds while that axis is up. Saved views and links set their own side through setSectionAxis.
+// SECTION HERE (right-click a face): the cut lands on that face, along the axis the face looks down, keeping what is
+// behind it, so whatever stood in front is gone and a drag on the cut goes on into the part.
+// ponytail: the section is along X, Y or Z only, so a slanted face gets the nearest of the three, through the point clicked.
+function sectionAt({ point, normal }) {
+  const i = [0, 1, 2].reduce((b, j) => (Math.abs(normal.getComponent(j)) > Math.abs(normal.getComponent(b)) ? j : b), 0);
+  const lo = bbox.min.getComponent(i), hi = bbox.max.getComponent(i), v = ((point.getComponent(i) - lo) / (hi - lo || 1)) * 1000;
+  section.flip = normal.getComponent(i) < 0 ? -1 : 1;
+  // the slider's next step outside the face: a cut exactly on it would flicker with it
+  $('#sectPos').value = THREE.MathUtils.clamp(section.flip > 0 ? Math.floor(v) + 1 : Math.ceil(v) - 1, 0, 1000);
+  setSectionAxis('xyz'[i]);
+}
 function callSection(axis) { if (axis && axis !== section.axis) section.flip = axis === 'z' ? 1 : -1; setSectionAxis(axis); }
 for (const b of $('#sectAxis').querySelectorAll('[data-sect]')) b.addEventListener('click', () => callSection(b.dataset.sect));
 $('#sectPos').addEventListener('input', updateSection);
@@ -2811,23 +2841,24 @@ function remember(paths) {
   const k = paths.join('|');
   const list = [{ paths, at: new Date().toISOString() }, ...recentList().filter((r) => r.paths.join('|') !== k)].slice(0, 100);
   try { localStorage.setItem(RECENT_KEY, JSON.stringify(list)); } catch {}
-  window.webkit?.messageHandlers?.cadgang?.postMessage({ cmd: 'recent', list: list.map((r) => r.paths) });   // File › Open Recent
+  mirrorRecent(list);
 }
+// File › Open Recent shows the same list under the same names.
+const mirrorRecent = (list) => window.webkit?.messageHandlers?.cadgang?.postMessage({ cmd: 'recent', list: list.map((r) => r.paths), titles: list.map((r) => recentLabel(r.paths).title) });
 window.cadgangClearRecent = () => { try { localStorage.removeItem(RECENT_KEY); } catch {} };
 const recentMenu = $('#recentMenu');
 function showRecent() {
   const list = recentList();
   recentMenu.replaceChildren(...(list.length ? list.map((r) => {
     const b = Object.assign(document.createElement('button'), { className: 'ghost recent-item', title: r.paths.join('\n') });
-    const name = r.paths.map((p) => p.split('/').pop()).join(' + ');
-    const dir = r.paths[0].split('/').slice(0, -1).join('/').replace(/^\/Users\/[^/]+/, '~');
-    b.append(Object.assign(document.createElement('span'), { textContent: name }), Object.assign(document.createElement('small'), { textContent: dir }));
+    const { what, where } = recentLabel(r.paths);
+    b.append(Object.assign(document.createElement('span'), { textContent: what }), Object.assign(document.createElement('small'), { textContent: where }));
     b.addEventListener('click', () => { recentMenu.hidden = true; window.cadgangOpen(r.paths); });
     return b;
   }) : [Object.assign(document.createElement('div'), { className: 'recent-empty', textContent: 'No recent files yet' })]));
   if (list.length) {
     const clear = Object.assign(document.createElement('button'), { className: 'ghost recent-clear', textContent: 'Clear the list' });
-    clear.addEventListener('click', () => { window.cadgangClearRecent(); window.webkit?.messageHandlers?.cadgang?.postMessage({ cmd: 'recent', list: [] }); showRecent(); });
+    clear.addEventListener('click', () => { window.cadgangClearRecent(); mirrorRecent([]); showRecent(); });
     recentMenu.append(document.createElement('hr'), clear);
   }
 }
@@ -3025,6 +3056,7 @@ let subject = '';   // what is open: the file path(s) from the shell, or the dro
 // has open and follows when that changes. It is never Claude's eyes (no focus, no snapshots);
 // its markups reach the Mac's window through the markup_changed broadcast like any other page's.
 const follow = new URLSearchParams(location.search).has('follow');
+if (!follow) mirrorRecent(recentList());   // a list saved before entries had names gets them at launch
 let following = follow;   // trailing the Mac's focused window; tapping a tab pins the iPad to that file until FOLLOW
 const followTo = (s) => { if (follow && following && s && s !== subject && s.startsWith('/')) window.cadgangOpen(s.split('|'), { keep: true }); };
 // Every page tells the server what it has open, so a follower can list the Mac's windows as tabs.
@@ -3986,6 +4018,7 @@ const CMDS = [
   { key: 'o', meta: true, label: 'Open…', btn: '#openBtn', run: () => $('#fileInput').click() },
   { key: 's', meta: true, label: 'Save project…', btn: '#saveBtn', run: () => saveProject() },
   { key: 's', meta: true, shift: true, label: 'Save project as…', run: () => saveProject(true) },
+  { label: 'Copy parts list', run: copyPartsList },
   ...(window.cadgangServerless ? [] : [{ key: 'p', meta: true, label: 'Send selected to Bambu Studio', run: () => selected.size ? sendToSlicer([...selected]) : say('select the parts to send to Bambu Studio first', true) }]),
   { key: 'z', meta: true, label: 'Undo', run: undo },
   { key: 'z', meta: true, shift: true, label: 'Redo', run: redo },
@@ -4135,7 +4168,7 @@ function jointCmds(m) {
     { sep: true },
   ];
 }
-function partCmds(m) {
+function partCmds(m, at) {
   if (!m) return [];
   const v = explodeVec(m), i = ['x', 'y', 'z'].reduce((b, _, j) => (Math.abs(v.getComponent(j)) > Math.abs(v.getComponent(b)) ? j : b), 0);
   const auto = moves(m, v) ? ` (${v.getComponent(i) < 0 ? '−' : '+'}${'XYZ'[i]})` : '';
@@ -4143,6 +4176,7 @@ function partCmds(m) {
   return [
     { head: nameOf(m) },
     { label: 'Rename…', run: () => startRename(m) },
+    ...(at?.normal && bbox && !ui.flat ? [{ label: 'Section here', run: () => sectionAt(at) }] : []),
     ...(window.cadgangServerless ? [] : [{ label: selected.has(m) && selected.size > 1 ? `Send ${selected.size} selected to Bambu Studio` : 'Send to Bambu Studio', run: () => sendToSlicer(selected.has(m) ? [...selected] : [m]) }]),
     ...(ui.mode === 'joint' ? jointCmds(m) : [
     { label: `Explode auto${auto}`, run: () => set(undefined), on: () => !m.userData.axis },
@@ -4207,7 +4241,7 @@ async function sendToSlicer(bodies) {
     say(`sent ${bodies.length} part${bodies.length > 1 ? 's' : ''} to Bambu Studio${bodies.some((m) => !fine?.get(m) && (liveKey !== undefined || CAD_EXT.test(m.userData.file))) ? ' (as meshed for the screen: no print mesh for it)' : ''}`);
   } catch (e) { say(`send to Bambu Studio failed: ${e.message}`, true); }
 }
-function showMenu(x, y, part) { showItems(x, y, [...partCmds(part), ...CMDS.filter((c) => !(ui.mode === 'joint' && /^Explode/.test(c.label)))]); }
+function showMenu(x, y, part, at) { showItems(x, y, [...partCmds(part, at), ...CMDS.filter((c) => !(ui.mode === 'joint' && /^Explode/.test(c.label)))]); }
 function showItems(x, y, items) {
   menu.replaceChildren(...items.map((c) => {
     if (c.sep) return document.createElement('hr');
