@@ -107,7 +107,7 @@ const vrot = (v, k, deg) => {
   const t = (deg * Math.PI) / 180; const c = Math.cos(t); const s = Math.sin(t);
   return vadd(vadd(vmul(v, c), vmul(vcross(k, v), s)), vmul(k, vdot(k, v) * (1 - c)));
 };
-import { Query, q } from './query.js';
+import { Query, q, enumerate } from './query.js';
 import { Sketch } from './sketch.js';
 
 /**
@@ -128,7 +128,7 @@ function finderFor(query, shape, opName) {
   if (!matched.length) {
     throw new GraphError(
       `${opName}: ${query.expression} matched no ${query.type}s on this shape. ` +
-      'Inspect the shape\'s topology and loosen the query.'
+      'Inspect the shape\'s topology and loosen the query.' + query.whyEmpty(shape)
     );
   }
   const elements = matched.map((e) => e.element);
@@ -280,7 +280,8 @@ export function fillet(shape, query, radius, { local = 'auto', runout = null, se
       return brepFillet(s, items, { from });
     } catch (failed) {
       if (failed instanceof GraphError && /closed loop/.test(failed.message)) throw failed;
-      const why = crowdedEdges(s, items), stop = () => (why ? new GraphError(`fillet failed: ${why.message}`) : failed);
+      const why = crowdedEdges(s, items);
+      const stop = () => (why ? new GraphError(`fillet failed: ${why.message}`) : failed instanceof GraphError ? new GraphError(failed.message + narrowFace(s, items, 'fillet')) : failed);
       // A radius of exactly half a thickness (a full round) leaves the kernel a face of zero width and it
       // refuses; a hair under builds.
       if (!why || why.tangent) { try { return brepFillet(s, scaled(1 - 1e-4), { from }); } catch { /* not a tangent radius */ } }
@@ -344,7 +345,7 @@ export function fillet(shape, query, radius, { local = 'auto', runout = null, se
  * share (a thin wall, a short step, two bosses side by side): their fillets would overlap. Null when it is not that;
  * `tangent` when the two fillets would exactly touch; `scale[i]` is what edge i's radius must shrink by to fit, `pairs` the [i, j] too close together.
  */
-function crowdedEdges(shape, items) {
+function crowdedEdges(shape, items, [things, size] = ['fillets', 'radius']) {
   if (items.length > 80) return null;   // ponytail: every pair is measured; past 80 edges the kernel's own words stand
   const matched = items.map((it) => ({ element: it.element, d: { center: it.at } }));
   const faces = brepEdgeFaces(shape, matched.map((m) => m.element)), r = items.map((it) => Math.max(...it.r)), scale = items.map(() => 1), pairs = [];
@@ -361,8 +362,30 @@ function crowdedEdges(shape, items) {
   const at = (m) => `[${(m.d.center ?? []).map((c) => +c.toFixed(1))}]`, n = (v) => +v.toFixed(3);
   const tangent = worst.gap >= worst.need - 1e-9;
   return { tangent, scale, pairs, message: `the edges at ${at(matched[worst.i])} and ${at(matched[worst.j])} are ${n(worst.gap)} mm apart across the face between them, ` +
-    `and their fillets need ${tangent ? 'more than ' : ''}${n(worst.need)} mm — ` +
-    (r[worst.i] === r[worst.j] ? `use a radius under ${n(worst.gap / 2)}` : 'reduce one of the two radii') + ', or leave one of the two edges out' };
+    `and their ${things} need ${tangent ? 'more than ' : ''}${n(worst.need)} mm — ` +
+    (r[worst.i] === r[worst.j] ? `use a ${size} under ${n(worst.gap / 2)}` : 'reduce one of the two radii') + ', or leave one of the two edges out' };
+}
+
+/**
+ * For a fillet or chamfer the kernel refused with no two edges crowding each other: the narrowest face beside a
+ * selected edge, when it is narrower than the size asked (a 3 mm chamfer round the top of a 2 mm plate). A face's
+ * width from an edge is the furthest any of its other edges gets from it. '' when every face has the room.
+ */
+function narrowFace(shape, items, thing) {
+  if (items.length > 80) return '';   // ponytail: every edge of every neighbouring face is measured; past 80 edges the kernel's own words stand
+  try {
+    const faces = enumerate(shape, 'face'), beside = brepEdgeFaces(shape, items.map((it) => it.element));
+    let worst = null;
+    items.forEach((it, i) => {
+      for (const f of beside[i]) {
+        const width = Math.max(...faces[f].element.edges.map((e) => brepDistanceBetween(it.element, track(e))));
+        if (width < Math.max(...it.r) - 1e-9 && (!worst || width < worst.width)) worst = { width, it };
+      }
+    });
+    if (!worst) return '';
+    const n = (v) => +v.toFixed(3);
+    return `. Measured: the face beside the edge at [${(worst.it.at ?? []).map((c) => +c.toFixed(1))}] is ${n(worst.width)} mm across and the ${thing} asks ${n(Math.max(...worst.it.r))} mm of it — try under ${n(worst.width)} mm.`;
+  } catch { return ''; }
 }
 
 /**
@@ -376,7 +399,7 @@ export function chamfer(shape, query, distance) {
   }
   return attempt('chamfer', () => {
     const s = borrow(shape, 'shape');
-    const { finder } = finderFor(query, s, 'chamfer');
+    const { finder, matched } = finderFor(query, s, 'chamfer');
     let config = distance;
     if (distance && typeof distance === 'object') {
       if (!distance.face) throw new GraphError('An asymmetric chamfer needs `face`: the query for the face its first distance is measured on');
@@ -384,7 +407,18 @@ export function chamfer(shape, query, distance) {
       config = { ...distance, selectedFace: faceFinder };
       delete config.face;
     }
-    return track(s.chamfer(config, finder));
+    try {
+      return track(s.chamfer(config, finder));
+    } catch (e) {
+      // ponytail: only a plain distance is measured; an asymmetric or angled chamfer keeps the kernel's words
+      if (typeof distance !== 'number') throw e;
+      let failed = e;
+      try { attempt('chamfer', () => { throw e; }); } catch (g) { failed = g; }   // the kernel's words, translated
+      const items = matched.map((m) => ({ element: m.element, at: m.d.center, r: [distance, distance] }));
+      let why = null;
+      try { why = crowdedEdges(s, items, ['chamfers', 'distance']); } catch { /* the message stands as it was */ }
+      throw new GraphError(failed.message + (why ? `. Measured: ${why.message}.` : narrowFace(s, items, 'chamfer')));
+    }
   });
 }
 
@@ -396,8 +430,10 @@ export function shell(shape, query, thickness) {
   if (!thickness) throw new GraphError('Shell thickness cannot be zero');
   return attempt('shell', () => {
     const s = borrow(shape, 'shape');
+    // resolved out here: inside the try, a query that matched nothing fell through to the fallback, which shelled the body closed
+    const open = query == null ? null : finderFor(query, s, 'shell').finder;
     try {
-      const out = track(query == null ? s.shell(thickness) : s.shell(thickness, finderFor(query, s, 'shell').finder));
+      const out = track(open ? s.shell(thickness, open) : s.shell(thickness));
       // OCCT 8 calls a shell it could not build done and hands the body back as it was (OCCT 7 threw "command not done")
       const k = kernelOf(), same = (a, b) => Math.abs(a - b) <= 1e-9 * Math.abs(b);
       if (same(k.measureVolume(out), k.measureVolume(s)) && same(k.measureArea(out), k.measureArea(s))) {
@@ -425,8 +461,8 @@ function shellByOffset(s, query, thickness, original) {
   if (opened.some(({ d }) => d.kind !== 'PLANE' || !d.normal)) {
     throw new GraphError(`${original.message} — and the fallback (offset then open) can only open planar faces`);
   }
-  const inner = inward ? brepOffset(s, -t) : s;
-  const outer = inward ? s : brepOffset(s, t);
+  const inner = inward ? offsetOf(s, -t, opened.map(({ d }) => d.normal)) : s;
+  const outer = inward ? s : offsetOf(s, t);
   let result = track(outer.clone().cut(inner));
   for (const { d } of opened) {
     // The cavity face that sits under this one: same heading, nearest centre.
@@ -552,7 +588,37 @@ export function circularPattern(shape, count, { axis = [0, 0, 1], origin = [0, 0
 
 /** Grow (or shrink, negative) every face by `distance`; Fusion's Offset Face on the whole body. */
 export function offset(shape, distance) {
-  return brepOffset(borrow(shape, 'shape'), distance);
+  return offsetOf(borrow(shape, 'shape'), distance);
+}
+
+/**
+ * brepOffset, and when an inward offset leaves nothing, what on the part was too small for it: the part's own
+ * thickness, or outside rounds (fillets, bosses) of a smaller radius, which an inward offset turns inside out.
+ * A face is an outside round when its normal points away from the middle of its own box. `open` are the normals of
+ * the faces a shell opens: the part needs one wall along that axis, not two.
+ */
+function offsetOf(s, distance, open = []) {
+  try { return brepOffset(s, distance); } catch (e) {
+    if (!(e instanceof GraphError && /left nothing/.test(e.message))) throw e;
+    let hint = '';
+    try {
+      const d = -distance, n = (v) => +v.toFixed(2), { size } = bbox(s);
+      const walls = [0, 1, 2].map((k) => 2 - new Set(open.filter((v) => Math.abs(v[k]) > 0.99).map((v) => Math.sign(v[k]))).size);
+      const room = size.map((c, k) => (walls[k] ? c / walls[k] : Infinity)), thin = Math.min(...room), k = room.indexOf(thin);
+      if (d >= thin) hint = ` Measured: the part is ${size.map(n).join(' × ')} mm, so ${n(d)} mm in from ${walls[k] === 2 ? 'both sides' : 'one side'} leaves nothing along ${'xyz'[k]} — stay under ${n(thin)} mm.`;
+      else {
+        const rounds = enumerate(s, 'face').filter(({ element, d: f }) => {
+          if (!(f.radius > 0 && f.radius < d && (f.kind === 'CYLINDER' || f.kind === 'SPHERE'))) return false;   // ponytail: a torus (a fillet along a curved edge) has two radii and is not counted
+          const at = element.pointOnSurface(0.5, 0.5), out = element.normalAt(at), mid = f.bbox.min.map((c, k) => (c + f.bbox.max[k]) / 2);
+          const convex = vdot(vsub(at.toTuple(), mid), out.toTuple()) > 0;
+          at.delete(); out.delete();
+          return convex;
+        }).map((e) => e.d).sort((a, b) => a.radius - b.radius);
+        if (rounds.length) hint = ` Measured: ${rounds.length} rounded face${rounds.length === 1 ? '' : 's'} on the part ${rounds.length === 1 ? 'has' : 'have'} a radius under ${n(d)} mm (the smallest R${n(rounds[0].radius)}, at [${rounds[0].center.map(n).join(', ')}]) — shell or offset before rounding, or stay under ${n(rounds[0].radius)} mm.`;
+      }
+    } catch { /* the message stands as it was */ }
+    throw new GraphError(e.message + hint);
+  }
 }
 
 /**
@@ -586,7 +652,7 @@ export function pushPull(shape, query, distance) {
   return attempt('pushPull', () => {
     let s = borrow(shape, 'shape');
     const matched = query.resolveOn(s);
-    if (!matched.length) throw new GraphError(`pushPull: ${query.expression} matched no faces`);
+    if (!matched.length) throw new GraphError(`pushPull: ${query.expression} matched no faces.${query.whyEmpty(s)}`);
     for (const { element, d } of matched) {
       if (d.kind !== 'PLANE' || !d.normal) throw new GraphError('pushPull only moves planar faces; use offset() for a whole body');
       const prism = brepFacePrism(element, vmul(d.normal, distance));
@@ -823,6 +889,7 @@ export function extrude(sketch, distance, { symmetric = false, offset = 0, twist
 
 /** Revolve a solved sketch about `axis` through `origin`, by `angle` degrees. */
 const PLANE_NORMALS = { XY: [0, 0, 1], YX: [0, 0, -1], XZ: [0, -1, 0], ZX: [0, 1, 0], YZ: [1, 0, 0], ZY: [-1, 0, 0] };
+const PLANE_X = { XY: [1, 0, 0], YX: [0, 1, 0], XZ: [1, 0, 0], ZX: [0, 0, 1], YZ: [0, 1, 0], ZY: [0, 0, 1] };   // each plane's own x, as the kernel lays a sketch on it
 
 export function revolve(sketch, axis = [0, 0, 1], { offset = 0, origin = [0, 0, 0], angle = 360 } = {}) {
   // A profile revolved about an axis that is not in its plane sweeps a flat
@@ -834,13 +901,34 @@ export function revolve(sketch, axis = [0, 0, 1], { offset = 0, origin = [0, 0, 
       'a profile revolved about z belongs on XZ or YZ (s.on(\'XZ\')), not XY'
     );
   }
-  return brepRevolve(placedProfile(sketch, 'revolve', offset), axis, { origin, angle });
+  try {
+    return brepRevolve(placedProfile(sketch, 'revolve', offset), axis, { origin, angle });
+  } catch (e) {
+    // The usual cause is a profile drawn whole, across the axis, so it would sweep through itself: say how far it reaches each side.
+    // ponytail: corners, arc middles and circle quadrants only, and a plane object needs its xDir; anything else keeps the kernel's words
+    const x = typeof sketch?.plane === 'string' ? PLANE_X[sketch.plane] : sketch?.plane?.xDir;
+    if (!(e instanceof GraphError) || !(sketch instanceof Sketch) || !normal || !x) throw e;
+    const y = vcross(vnorm(normal), vnorm(x)), across = vcross(vnorm(axis), vnorm(normal)), o = vsub(sketch.plane?.origin ?? [0, 0, 0], origin);
+    const reach = sketch.loops().flatMap((l) => l.segments)
+      .flatMap((g) => (g.type === 'circle' ? [[-1, 0], [1, 0], [0, -1], [0, 1]].map(([a, b]) => [g.center[0] + a * g.radius, g.center[1] + b * g.radius]) : [g.from, g.to, ...(g.mid ? [g.mid] : [])]))
+      .map(([u, v]) => vdot(vadd(o, vadd(vmul(vnorm(x), u), vmul(y, v))), across));
+    const lo = Math.min(...reach), hi = Math.max(...reach), n = (v) => +v.toFixed(2);
+    if (!(lo < -1e-6 && hi > 1e-6)) throw e;
+    throw new GraphError(`${e.message}. Measured: the profile reaches ${n(-lo)} mm to one side of the axis and ${n(hi)} mm to the other — a revolved profile stays on one side of its axis: draw only the half from the axis outward`);
+  }
 }
 
 /** Loft through two or more sketches, each on its own plane and offset (`s.on('XY', 30)`). */
 export function loft(sketches, { ruled = false } = {}) {
   if (!Array.isArray(sketches)) throw new GraphError('loft needs an array of sketches');
-  return brepLoft(sketches.map((s) => placedProfile(s, 'loft')), { ruled });
+  try {
+    return brepLoft(sketches.map((s) => placedProfile(s, 'loft')), { ruled });
+  } catch (e) {
+    // a section with a hole has no single wire, and the kernel says only that something was undefined
+    const at = sketches.findIndex((s) => s instanceof Sketch && s.loops().length !== 1);
+    if (at < 0) throw e;
+    throw new GraphError(`loft: section ${at + 1} of ${sketches.length} has ${sketches[at].loops().length} closed loops, and a loft section is one loop — loft the outlines, then subtract a second loft or an extrude for the hole`);
+  }
 }
 
 /** Sweep a sketch profile along a path from brep.polyline / brep.spline / brep.helix. */

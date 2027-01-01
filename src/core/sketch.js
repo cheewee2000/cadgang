@@ -895,8 +895,16 @@ export function sketchLoops(sk) {
       const hint = collapsed.length
         ? ` Points ${[node, ...collapsed].join(', ')} have converged to the same place, so their edges now meet there — a dimension probably collapsed part of the profile; check which line each distance is on.`
         : '';
+      // A loose end: where it is, and the other loose end nearest to it, which is nearly always the one it was meant to meet.
+      let gap = '';
+      if (list.length === 1) {
+        const P = (i) => sk.points[i], xy = (i) => `(${+P(i).x.toFixed(2)}, ${+P(i).y.toFixed(2)})`, far = (i) => Math.hypot(P(i).x - P(node).x, P(i).y - P(node).y);
+        const other = [...at].filter(([i, l]) => l.length === 1 && i !== node).map(([i]) => i).sort((a, b) => far(a) - far(b))[0];
+        gap = ` Point ${node} is a loose end at ${xy(node)}` + (other == null ? '.'
+          : `, and the nearest other loose end is point ${other} at ${xy(other)}, ${+far(other).toFixed(3)} mm away — use point ${node} where the profile uses point ${other}, or add s.line(${other}, ${node}).`);
+      }
       throw new GraphError(
-        `Sketch is not a set of closed loops: point ${node} joins ${list.length} edge${list.length === 1 ? '' : 's'}, not 2.${hint}`
+        `Sketch is not a set of closed loops: point ${node} joins ${list.length} edge${list.length === 1 ? '' : 's'}, not 2.${hint}${gap}`
       );
     }
   }
