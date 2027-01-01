@@ -248,6 +248,15 @@ export function enumerate(shape, type) {
   return out;
 }
 
+/** How many faces enumerate() lists, without describing them (the wrappers go with the brep scope, like its own). */
+export const faceCount = (shape) => shape.faces.map((f) => trackBrepShape(f)).length;
+
+/** Each edge as points along it, in enumeration order (null for a seam): where a picture can put edge i's number. */
+export function edgePaths(shape, n = 12) {
+  return enumerate(shape, 'edge').map(({ element, d }) => (d.seam ? null : d.kind === 'LINE' ? [d.start, d.end]
+    : Array.from({ length: n + 1 }, (_, k) => readVector(element.pointAt(k / n)))));
+}
+
 /**
  * A round face closes on itself along a SEAM: a straight edge down a drilled hole's wall, from the one
  * vertex of its top circle to the one vertex of its bottom circle. It is topology, not a corner anyone can
