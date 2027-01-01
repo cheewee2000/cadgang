@@ -22,7 +22,7 @@ import {
 } from '../core/cells.js';
 import { compileCell } from '../core/sandbox.js';
 import { cellApi, measuresOf as cellMeasures, holdMemos } from '../core/cellapi.js';
-import { topology, Query, enumerate, anchorFor } from '../core/query.js';
+import { topology, Query, enumerate, anchorFor, edgePaths, faceCount } from '../core/query.js';
 import { solveWithDrag } from '../core/sketch.js';
 import { drawOn, eraseEntity, eraseConstraint, dimensionOn } from '../core/sketchdraw.js';
 import * as ops from '../core/ops.js';
@@ -34,7 +34,7 @@ function meshingBounds(bbox, padFraction = 0.05) {
   return { min: b.min.map((v) => v - pad), max: b.max.map((v, i) => v + pad), fallback: !bbox };
 }
 import { meshStats } from '../core/mesher.js';
-import { renderMesh } from '../core/render.js';
+import { renderMesh, renderScene } from '../core/render.js';
 import { fea, refine, heat, colouredPLY, bandedGLB, drawScale } from '../core/fea.js';
 import {
   initBrep, beginBrepScope, tessellate, tessellateBodies, tessellateEdges, exportStep, tightBounds, progress,
@@ -847,19 +847,38 @@ export function cellsRouter(doc, rootDir, { project = {} } = {}) {
     } catch (e) { fail(res, e); }
   });
 
+  /**
+   * ?section=x|y|z cuts the picture open on that axis, &at=<mm> (default: the middle of the part) &keep=+|- (default:
+   * the side away from the camera); the cut is hatched, one tone per body. ?labels=faces|edges|both draws the numbers
+   * /topology gives them ('i') on what is seen. X-Render-Note says, URI-encoded, what was cut and what was numbered.
+   */
   r.get('/preview.png', async (req, res) => {
     try {
       await withShape(req, ({ shape, shown }) => {
         const tol = req.query.tolerance ? tolerance(req, shape) : tolerance(req, shape) * 4;   // a 640 px look: a quarter of the viewport's triangles rasterise in a quarter of the time
-        const t = tessellate(shape, { tolerance: tol }), edges = tessellateEdges(shape, { tolerance: tol });
+        const { section, labels } = req.query, axis = ['x', 'y', 'z'].indexOf(section), bounds = brepBBox(shape), notes = [];
+        if (section != null && axis < 0) throw new GraphError("section is 'x', 'y' or 'z'");
+        if (labels != null && !['faces', 'edges', 'both'].includes(labels)) throw new GraphError("labels is 'faces', 'edges' or 'both'");
+        const at = req.query.at == null ? (bounds.min[axis] + bounds.max[axis]) / 2 : parseFloat(req.query.at);
+        if (section && !Number.isFinite(at)) throw new GraphError('at is a position in mm');
+        const t = section ? tessellateBodies(shape, { tolerance: tol }, shown) : tessellate(shape, { tolerance: tol }), edges = tessellateEdges(shape, { tolerance: tol });
+        // a face's number is its place in the mesh, which is its place in /topology: unless a face went unmeshed or is in the part twice
+        const faces = labels && labels !== 'edges' && (t.faces.length === faceCount(shape) || void notes.push('Faces are not numbered: the mesh and the topology count them differently here.'));
         progress.fn?.('render', shape, { cell: shown, mesh: t, edges });   // what Claude is looking at, in the user's pane too (kernel.js)
-        const png = renderMesh(t, edges, brepBBox(shape), {
+        const scene = renderScene(t, edges, bounds, {
           width: parseInt(req.query.width || '640', 10),
           height: parseInt(req.query.height || '480', 10),
           yaw: parseFloat(req.query.yaw ?? '-35'),
           pitch: parseFloat(req.query.pitch ?? '25'),
           theme: 'paper',
-        });
+          ...(section && { section: { axis, at, keep: { '+': 1, '-': -1 }[req.query.keep] }, bodies: t.bodies }),
+          ...(labels && { labels: { faces, edges: labels !== 'faces' && edgePaths(shape) } }),
+        }), png = scene.png, cut = scene.section, count = (type) => scene.labels.filter((l) => l.type === type).length;
+        if (cut) notes.push(`Section at ${section} = ${+at.toFixed(3)} mm (the part runs ${+bounds.min[axis].toFixed(3)} to ${+bounds.max[axis].toFixed(3)}), kept ${section} ${cut.keep > 0 ? '>' : '<'} ${+at.toFixed(3)}. ${cut.seen ? 'Cut material is hatched, one tone per body.' : 'The cut faces away from this view: turn the view or flip keep to see it.'}`);
+        const numbered = [faces && `${count('face')} faces (black on white)`, labels && labels !== 'faces' && `${count('edge')} edges (white on black)`].filter(Boolean);
+        if (numbered.length) notes.push(`Numbered ${numbered.join(' and ')}: each number is the 'i' in the topology of '${shown}'.`
+          + (scene.skipped.faces + scene.skipped.edges ? ` In view but too small or crowded to number: faces ${scene.skipped.faces}, edges ${scene.skipped.edges} (a larger picture or another angle shows more).` : ''));
+        if (notes.length) res.setHeader('X-Render-Note', encodeURIComponent(notes.join(' ')));
         res.setHeader('Content-Type', 'image/png');
         res.setHeader('X-Width', String(Math.max(64, Math.min(1600, parseInt(req.query.width || '640', 10)))));
         res.setHeader('X-Height', String(Math.max(64, Math.min(1200, parseInt(req.query.height || '480', 10)))));

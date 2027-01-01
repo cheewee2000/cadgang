@@ -166,3 +166,14 @@ test('Compare with… is a command of the viewer with no hotkey of its own', () 
   assert.ok(line, 'the command is in CMDS');
   assert.ok(!/\bkey:/.test(line), 'no default key: the hotkeys are decided');
 });
+
+test('a sliver far from the origin: one float32 step on its thin side is not a change, a tenth thicker is', () => {
+  // a pad 10 µm thick at z = 45: the float32 numbers there are 3.8e-6 apart, 4 parts in 10,000 of its thickness
+  const pad = box(1.2, 0.6, 0.01, [20, 30, 45]), step = new Float32Array(pad.positions);
+  const top = Math.max(...pad.positions.filter((_, k) => k % 3 === 2)), up = new Float32Array([top]); new Uint32Array(up.buffer)[0]++;
+  for (let k = 2; k < step.length; k += 3) if (step[k] === top) step[k] = up[0];
+  const a = measureBody(pad), b = measureBody({ positions: step });
+  assert.ok(Math.abs(a.volume - b.volume) > TOL.volume * a.volume, 'the step alone is over the volume tolerance');
+  assert.ok(compareBodies([named('pad', pad)], [named('pad', { positions: step })]).same);
+  assert.deepEqual(kinds(compareBodies([named('pad', pad)], [named('pad', box(1.2, 0.6, 0.011, [20, 30, 45]))])), ['changed pad']);
+});

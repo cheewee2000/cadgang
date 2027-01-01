@@ -187,3 +187,16 @@ test('gcode: a polygon drawn as a polygon is not rounded into an arc', () => {
   assert.ok(fine.length >= 2 && fine.every((a) => Math.hypot(a.cx, a.cy) < 1e-6 && !a.cw), 'a fine one is: anticlockwise, about 0,0, in half turns or less');
   assert.equal(fine.at(-1).to, 720);
 });
+
+test('gcode: a straight side cut into pieces (tabs do that) stays a line, and the round end after it is an arc on its own radius', () => {
+  // a side along y = -20 in five collinear pieces, then a half turn of radius 20 about (80, 0) in fine steps
+  const side = [0, 12, 31, 40, 66, 80].map((x) => [x, -20]);
+  const end = Array.from({ length: 360 }, (_, k) => { const t = -Math.PI / 2 + Math.PI * (k + 1) / 360; return [80 + 20 * Math.cos(t), 20 * Math.sin(t)]; });
+  const arcs = fitArcs([...side, ...end]);
+  assert.ok(arcs.length >= 1 && arcs[0].from >= side.length - 1, `no arc starts on the side (first starts at ${arcs[0]?.from})`);
+  for (const a of arcs) assert.ok(Math.hypot(a.cx - 80, a.cy) < 0.01, `centre ${a.cx}, ${a.cy}`);
+  assert.equal(arcs.at(-1).to, side.length + end.length - 1);
+  // and an arc too wide for a controller's numbers is left as its lines
+  const wide = Array.from({ length: 200 }, (_, k) => [5000 * Math.sin(k / 2000), 5000 - 5000 * Math.cos(k / 2000)]);
+  assert.deepEqual(fitArcs(wide), []);
+});

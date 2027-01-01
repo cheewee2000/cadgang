@@ -185,6 +185,8 @@ q — q.faces(shape) / q.edges(shape), then chain filters. A revolved line reads
     'z' is both) — a drafted wall is a few degrees off its axis, so pass a wider tolerance or use .atExtreme()
   measure: ofLength(v,tol) ofArea(v,tol) ofRadius(v,tol) ofDiameter(v,tol) largerThan(v) smallerThan(v)
   place: near([x,y,z], dist) inBox([x,y,z],[x,y,z]) atExtreme('+z')
+  holes({diameter, form, through}): the recognized holes (cadgang_cells_topology's features.holes) — for faces their
+    walls, shoulders and floor, for edges the rims they open at: brep.chamfer(s, q.edges(s).holes({diameter: 3.2}).expect(8), 0.3)
   combine: either(s => s.linear(), s => s.circular()) exclude(s => s.facing('-z')) where(d => d.area > 10)
   finish: expect(n) — ASSERT the count and carry on; count(); one(); all(); explain()
   Kinds in topology and descriptors: PLANE CYLINDER CONE SPHERE TORUS, then BSPLINE_SURFACE / OFFSET_SURFACE for the rest.
@@ -319,9 +321,10 @@ export function registerCellTools(server, { call, ok, fail, base, headers }) {
   const paramValue = z.union([z.number(), z.string(), z.boolean()]);
 
   /** A PNG route as base64. (`call` reads JSON only.) */
-  async function png(route) {
+  async function png(route, notes) {
     const res = await fetch(`${base}/api${route}`, { headers });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `CADgang API error (HTTP ${res.status})`);
+    if (notes && res.headers.get('x-render-note')) notes.push(decodeURIComponent(res.headers.get('x-render-note')));   // what was cut and numbered
     return Buffer.from(await res.arrayBuffer()).toString('base64');
   }
 
@@ -607,6 +610,7 @@ The stack is evaluated after, and the answer says which cells no longer build ('
       title: 'Read the topology of a cell result',
       description: `Return every face and edge of a cell's solid with the properties a query filters on — this is how you SEE the model.
 
+  features.holes: the holes read from those faces, so you need not piece them together: form (simple, counterbore, countersink, taper, stepped), diameter (the narrowest bore), depth, through, at (centre of the mouth: the open end, the wider one, else the +x/+y/+z one), axis (from there into the hole), steps from the mouth inward when it has several, and its face and rim-edge numbers. Holes alike and evenly placed are ONE entry with count and pattern — line (pitch, along), grid (counts, pitch, along) or circle (bolt-circle diameter), each with centre — and 'at' is then its first hole. Only what is surely a hole is listed: no slot, no boss, no partial round, no hole cut in halves. A query picks them with .holes({diameter, form, through}).
   faces: id, surface kind, area, centroid, normal, bbox, adjacent edges
   edges: id, curve kind, length, midpoint, direction, adjacent faces
   measures: volume, surface area, bounding box
@@ -729,26 +733,33 @@ Args:
   - cell: cell to render (defaults to the output/last cell)
   - yaw: orbit angle in degrees around Z (default -35)
   - pitch: elevation in degrees (default 25; 90 = top view)
-  - width/height: image size in px`,
+  - width/height: image size in px
+  - section: cut the picture open to see inside (a pocket, a wall's thickness, a counterbore, how a lid seats): {axis: 'x'|'y'|'z', at: mm along that axis (default: the middle of the part), keep: '+'|'-' the side left standing (default: the one away from the camera)}. Cut material is hatched, one tone per body.
+  - labels: 'faces', 'edges' or 'both' draws on each face or edge in view its 'i' from cadgang_cells_topology of the same cell (faces black on white, edges white on black), so you can tell which face in the picture is face 14. The answer counts the ones too small to number; a larger picture numbers more.`,
       inputSchema: {
         cell: z.string().optional(),
         yaw: z.number().min(-360).max(360).default(-35),
         pitch: z.number().min(-89).max(89).default(25),
         width: z.number().int().min(64).max(1280).default(640),
         height: z.number().int().min(64).max(960).default(480),
+        section: z.object({ axis: z.enum(['x', 'y', 'z']), at: z.number().optional(), keep: z.enum(['+', '-']).optional() }).optional(),
+        labels: z.enum(['faces', 'edges', 'both']).optional(),
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ cell, yaw, pitch, width, height }) => {
+    async ({ cell, yaw, pitch, width, height, section, labels }) => {
       try {
         const qs = new URLSearchParams({
           yaw: String(yaw), pitch: String(pitch), width: String(width), height: String(height),
         });
         if (cell) qs.set('cell', cell);
+        if (section) { qs.set('section', section.axis); if (section.at != null) qs.set('at', String(section.at)); if (section.keep) qs.set('keep', section.keep); }
+        if (labels) qs.set('labels', labels);
+        const notes = [`Rendered ${width}x${height} preview (yaw ${yaw}°, pitch ${pitch}°).`];
         return {
           content: [
-            { type: 'image', data: await png(`/cells/preview.png?${qs}`), mimeType: 'image/png' },
-            { type: 'text', text: `Rendered ${width}x${height} preview (yaw ${yaw}°, pitch ${pitch}°).` },
+            { type: 'image', data: await png(`/cells/preview.png?${qs}`, notes), mimeType: 'image/png' },
+            { type: 'text', text: notes.join(' ') },
           ],
         };
       } catch (e) { return fail(e); }
