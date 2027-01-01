@@ -188,6 +188,6 @@ test/                 node --test: local-path rules, STEP bodies, DXF entities, 
 
 ## Credits
 
-[three.js](https://threejs.org) (MIT, vendored in `web/vendor/`) · [occt-import-js](https://github.com/kovacsv/occt-import-js) (OpenCascade WASM) · [Sparkle](https://sparkle-project.org) · [Space Mono](https://fonts.google.com/specimen/Space+Mono) (SIL OFL 1.1, license in `web/fonts/OFL.txt`)
+[three.js](https://threejs.org) (MIT, vendored in `web/vendor/`) · [occt-import-js](https://github.com/kovacsv/occt-import-js) (OpenCascade WASM) · [replicad](https://github.com/sgenoud/replicad) (MIT) on its OpenCascade build `replicad-opencascadejs` (LGPL-2.1, as [OpenCascade](https://dev.opencascade.org) is; the cells' kernel) · [Sparkle](https://sparkle-project.org) · [Space Mono](https://fonts.google.com/specimen/Space+Mono) (SIL OFL 1.1, license in `web/fonts/OFL.txt`)
 
 Built by [CW&T](https://cwandt.com) with Claude Code.
