@@ -23,7 +23,7 @@
  */
 
 import { GraphError } from './errors.js';
-import { brepKernel, trackBrepShape, faceGeometry, tightBounds } from './brep.js';
+import { brepKernel, trackBrepShape, faceGeometry, tightBounds, bodySpans } from './brep.js';
 import { features, findHoles } from './features.js';
 
 const RAD = Math.PI / 180;
@@ -279,22 +279,43 @@ function markSeams(edges) {
  * this, reads the actual faces and edges with their kinds, sizes, and
  * positions, writes a query against what it sees, and checks the count before
  * committing to an operation.
+ *
+ * An assembly's answer is long (fourteen bodies: 145 faces, 322 edges), so it says which numbers are which body's
+ * (`bodies`) and can be asked for less: `body` (a name from that list, the start of one, or its place in it) keeps
+ * that body's faces and edges and the holes in them, `only` ('faces', 'edges' or 'holes') keeps that one list. What
+ * is left keeps its numbers. `name` is what an unnamed body is called (the cell's id, as in the viewer's list).
  */
-export function topology(shape) {
+export function topology(shape, { body, only, name } = {}) {
+  const lists = { faces: 'faces', edges: 'edges', holes: 'features' };
+  if (only != null && !lists[only]) throw new GraphError(`topology: only is 'faces', 'edges' or 'holes', not '${only}'`);
   const all = { faces: enumerate(shape, 'face'), edges: enumerate(shape, 'edge') };
-  const faces = all.faces.map((e) => e.d);
-  const edges = all.edges.map((e) => e.d);
+  let faces = all.faces.map((e) => e.d);
+  let edges = all.edges.map((e) => e.d);
   const bbox = tightBounds(shape);
   // The holes are read on top of the list, and a shape they cannot be read from (a sheet, a kernel oddity) still gets its list.
   let found;
   try { found = features(all.faces, all.edges); } catch { /* no features section */ }
-  return {
+  const bodies = bodySpans(shape, faces.length, edges.length, name);
+  const counts = { faces: faces.length, edges: edges.length };
+  if (body != null && body !== '') {
+    const want = String(body), names = (bodies || []).map((b) => b.name), where = (fn) => names.flatMap((n, i) => (fn(n) ? [i] : []));
+    const exact = where((n) => n === want), at = /^\d+$/.test(want) ? [+want] : exact.length ? exact : where((n) => n.startsWith(want));
+    const one = at.length === 1 && bodies?.[at[0]];
+    if (!one) throw new GraphError(bodies ? `topology: no single body '${want}'. The bodies: ${names.map((n, i) => `${i} ${n}`).join('; ')}` : 'topology: the faces and edges here are not numbered body by body (one body, or bodies that share a face), so there is no body to pick');
+    const within = ([a, b]) => (d) => d.i >= a && d.i <= b, mine = within(one.faces);
+    faces = faces.filter(mine); edges = edges.filter(within(one.edges));
+    if (found) found = { ...found, holes: found.holes.filter((h) => h.faces.some((i) => mine({ i }))) };
+  }
+  const out = {
     bbox: { min: r4v(bbox.min), max: r4v(bbox.max) },
-    counts: { faces: faces.length, edges: edges.length },
+    counts,
+    ...(bodies && { bodies }),
     ...(found && { features: found }),
     faces,
     edges,
   };
+  if (only) for (const k of new Set(Object.values(lists))) if (k !== lists[only]) delete out[k];
+  return out;
 }
 
 // -------------------------------------------------------------------- Query
@@ -417,7 +438,10 @@ export class Query {
         if (!flat.length) return 'none of them has a normal';
         const off = (e) => { const d = dot(e.d.normal, vec); return Math.acos(Math.max(-1, Math.min(1, signed ? d : Math.abs(d)))) / RAD; };
         const best = flat.reduce((a, b) => (off(b) < off(a) ? b : a));
-        return `the nearest is ${Math.round(off(best) * 10) / 10}° off that direction (the tolerance is ${toleranceDeg}°), a ${best.d.kind} centred at [${best.d.center.join(', ')}] whose normal is [${best.d.normal.join(', ')}]`;
+        // and the tolerance that takes it in, the next 5° at least half a degree clear of it: only for a face that leans that
+        // way, since past 45° it faces another
+        const wider = off(best) < 45 ? ` — .facing(${JSON.stringify(dir)}, ${Math.floor((off(best) + 0.5) / 5) * 5 + 5}) would keep it` : '';
+        return `the nearest is ${Math.round(off(best) * 10) / 10}° off that direction (the tolerance is ${toleranceDeg}°), a ${best.d.kind} centred at [${best.d.center.join(', ')}] whose normal is [${best.d.normal.join(', ')}]${wider}`;
       },
     });
   }

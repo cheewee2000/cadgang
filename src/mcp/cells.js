@@ -311,6 +311,9 @@ ONE CALL PER STEP. cadgang_cells_add, _update and _compile answer with the evalu
 
 const CELL_STATUS = `Cell status: 'ok' (code matches prompt) | 'stale' (prompt edited past the code) | 'diverged' (code hand-edited past the prompt) | 'awaiting_pick' (needs a user selection). Evaluation failure is reported by cadgang_cells_evaluate, not stored on the cell — as is 'failed', which is an assertion cell whose claim missed, and 'skipped', an assertion cell not run because checks are off (the checks arg).`;
 
+/** A topology answer over this many characters opens with how to ask for less of it. */
+const TOPOLOGY_LONG = 20000;
+
 /**
  * Register the cell tools.
  *
@@ -611,21 +614,36 @@ The stack is evaluated after, and the answer says which cells no longer build ('
       description: `Return every face and edge of a cell's solid with the properties a query filters on — this is how you SEE the model.
 
   features.holes: the holes read from those faces, so you need not piece them together: form (simple, counterbore, countersink, taper, stepped), diameter (the narrowest bore), depth, through, at (centre of the mouth: the open end, the wider one, else the +x/+y/+z one), axis (from there into the hole), steps from the mouth inward when it has several, and its face and rim-edge numbers. Holes alike and evenly placed are ONE entry with count and pattern — line (pitch, along), grid (counts, pitch, along) or circle (bolt-circle diameter), each with centre — and 'at' is then its first hole. Only what is surely a hole is listed: no slot, no boss, no partial round, no hole cut in halves. A query picks them with .holes({diameter, form, through}).
-  faces: id, surface kind, area, centroid, normal, bbox, adjacent edges
-  edges: id, curve kind, length, midpoint, direction, adjacent faces
+  faces, one per line: i (its number), surface kind, area, center, normal, radius, bbox, anchor
+  edges, one per line: i, curve kind, length, center, start, end, direction, radius, closed, seam, bbox, anchor
+  A field that does not apply is left out (a plane has no radius, an arc no direction).
+  bodies (an assembly): each body's name and the first and last of its face and edge numbers
   measures: volume, surface area, bounding box
 
-Read this before writing a query, and again after an operation to confirm it did what you meant. Note the ids are positional and change as the model changes — never reference geometry by id. Turn what you learn here into a QUERY (cadgang_cells_query), which survives a parameter change.
+Read this before writing a query, and again after an operation to confirm it did what you meant. Note the numbers are positional and change as the model changes — never reference geometry by number. Turn what you learn here into a QUERY (cadgang_cells_query), which survives a parameter change.
+
+An assembly's answer is long. Ask for less, the numbers staying the same: one body, one list, or both.
 
 Args:
-  - cell: cell id (defaults to the output/last cell)`,
-      inputSchema: { cell: z.string().optional() },
+  - cell: cell id (defaults to the output/last cell)
+  - body: only this body's faces, edges and holes: a name from 'bodies' (or the start of one), or its place in that list counting from 0
+  - only: 'faces', 'edges' or 'holes': that list alone`,
+      inputSchema: { cell: z.string().optional(), body: z.union([z.string(), z.number()]).optional(), only: z.enum(['faces', 'edges', 'holes']).optional() },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ cell }) => {
+    async ({ cell, body, only }) => {
       try {
-        const qs = cell ? `?cell=${encodeURIComponent(cell)}` : '';
-        return ok(await call(`/cells/topology${qs}`));
+        const qs = new URLSearchParams(Object.entries({ cell, body, only }).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)]));
+        const t = await call(`/cells/topology?${qs}`);
+        // A face or an edge is one line, without what is the same on every line ('type') or does not apply (null): indented
+        // as the other answers are, fourteen bodies were 255,000 characters, most of them spaces.
+        const slim = (list) => list?.map((d) => Object.fromEntries(Object.entries(d).filter(([k, v]) => v !== null && k !== 'type')));
+        const out = { ...t, ...(t.faces && { faces: slim(t.faces) }), ...(t.edges && { edges: slim(t.edges) }) };
+        const rows = (v) => (Array.isArray(v) && v.length ? `[\n${v.map((x) => JSON.stringify(x)).join(',\n')}\n]` : JSON.stringify(v));
+        const text = (o) => `{\n${Object.entries(o).map(([k, v]) => `${JSON.stringify(k)}: ${rows(v)}`).join(',\n')}\n}`;
+        const size = text(out).length;
+        const all = size > TOPOLOGY_LONG ? { note: `This answer is ${size} characters. To read less, with the same numbers: ${t.bodies && !body ? `body (one of 'bodies': ${t.bodies.map((b) => b.name).join('; ')}), ` : ''}${only ? '' : "only: 'faces', 'edges' or 'holes', "}or cadgang_cells_query for the faces or edges one query keeps.`, ...out } : out;
+        return { content: [{ type: 'text', text: text(all) }], structuredContent: all };
       } catch (e) { return fail(e); }
     }
   );
