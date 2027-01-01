@@ -243,3 +243,32 @@ test('a block in the corner of a tray comes out of the open top: each way out is
   explodeOffsets([tray, block], new THREE.Vector3(0, 0, 10));
   assert.deepEqual(dir(block), [0, 0, 1]);
 });
+
+test('three of one part in a stack: the last bit of their vertices does not decide where they go', () => {
+  // copies of a part are the same size but for rounding; which of two came out a hair bigger used to pick what each rode on
+  const nudge = (m, s) => { const p = m.geometry.getAttribute('position').array, bits = new Int32Array(p.buffer); for (let i = 0; i < p.length; i++) if (p[i]) bits[i] += ((i * s + s) % 3) - 1; };   // one float32 step up, down or none
+  const solved = (s) => {
+    const bodies = [box(60, 40, 2, 100.3, 50.7, -1), ...[0, 1, 2].map((k) => box(6, 6, 4, 82.3, 50.7, 2 + 4 * k))];
+    if (s) bodies.slice(1).forEach((b, k) => nudge(b, s + k));
+    explodeOffsets(bodies, new THREE.Vector3(100.3, 50.7, 0));
+    return bodies.map((m) => [bodies.indexOf(m.userData.parent), m.userData.stage, ...m.userData.offset.toArray().map((v) => Math.round(v * 10) / 10 + 0)]);
+  };
+  const exact = solved(0);
+  for (let s = 1; s < 12; s++) assert.deepEqual(solved(s), exact, `noise ${s}`);
+});
+
+test('a bushing in each end of a bore, 15 m from the origin: each leaves by its own end as it does at the origin', () => {
+  // out there a float32 step is a micron, and a thin ring's fitted axis leans by it: measured from the origin, that
+  // lean moved the ring's ends off the bore it sits in
+  const tube = (r, h, z, bore = false) => { const g = new THREE.CylinderGeometry(r, r, h, 48, 1, true); if (bore) g.scale(-1, 1, 1); g.rotateX(Math.PI / 2); g.translate(0, 0, z); return new THREE.Mesh(g); };
+  const disc = (ri, ro, z, up) => { const g = new THREE.RingGeometry(ri, ro, 48); if (!up) g.rotateX(Math.PI); g.translate(0, 0, z); return new THREE.Mesh(g); };
+  const bushing = (z, lean) => { const m = merged([tube(2, 0.5, 0), tube(1.5, 0.5, 0, true), disc(1.5, 2, 0.25, true), disc(1.5, 2, -0.25, false)]); m.geometry.rotateY(lean * Math.PI / 180); m.geometry.translate(0, 0, z); return m; };   // modelled a hair off square
+  const solved = (at) => {
+    const bodies = [merged([tube(5, 6, 4), tube(2, 6, 4, true), disc(2, 5, 7, true), disc(2, 5, 1, false)]), bushing(6.75, 0.4), bushing(1.25, -0.4)];
+    for (const m of bodies) m.geometry.translate(...at);
+    explodeOffsets(bodies, new THREE.Vector3(12, 0, 6).add(new THREE.Vector3(...at)));
+    return bodies.slice(1).map((m) => [bodies.indexOf(m.userData.parent), m.userData.stage, Math.round(dir(m)[2])]);   // what it rides, when it goes, up or down
+  };
+  assert.deepEqual(solved([0, 0, 0]), [[0, 0, 1], [0, 0, -1]]);   // top one up, bottom one down, both riding the block, both at once
+  assert.deepEqual(solved([15207.3, 4123.1, 41.7]), solved([0, 0, 0]));
+});
