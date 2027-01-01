@@ -153,7 +153,7 @@ Softgoods are prompt-authored through `cadgang_softgoods_get` / `cadgang_softgoo
 
 | Endpoint | Description |
 |---|---|
-| `POST /api/view/tessellate?name=…` (raw body) · `?path=/abs/…` | STEP/IGES/BREP → one binary buffer of triangles with B-rep face and body ranges |
+| `POST /api/view/tessellate?name=…` (raw body) · `?path=/abs/…` | STEP/IGES/BREP → one binary buffer of triangles with B-rep face and body ranges. `&instances=1`: a part the file places more than once is in the triangles once, and each later body names the first and its placement from it (`web/cadbuf.js`) |
 | `GET /api/view/file?path=/abs/…` | Raw bytes of a local file (mesh formats parse in the browser) |
 | `GET/PUT /api/view/markup?subject=…` | Markups of one file |
 | `POST /api/view/snapshot` · `GET /api/view/screen?fresh=1` · `GET /api/view/screen.png` | The page posts what it shows; Claude reads it |
@@ -173,6 +173,7 @@ src/core/step.js      STEP/IGES/BREP → triangles with face and body ranges (oc
 src/core/mesh.js      vertex merge that keeps triangle order, so face ranges stay valid
 src/mcp/index.js      the three MCP tools
 web/view.js           the page: loaders, bodies, section, undo, commands
+web/cadbuf.js         the packed CAD buffer: reading it, repeated parts (one geometry, a placement each), writing it out in full for a project file
 web/measure.js        snaps, edge/arc classification, face fits, dimensions
 web/dxf.js            DXF entities → line segments per layer
 src/core/gcode.js     a DXF → G-code for a CNC mill: offsets, passes, pockets, tabs, and the toolpath as a DXF

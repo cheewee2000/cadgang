@@ -8,6 +8,7 @@
  *
  *   POST /api/view/tessellate?name=part.step       raw body = the file
  *   POST /api/view/tessellate?path=/abs/part.step  desktop only: read from disk
+ *        &instances=1: a part the file repeats comes once, each repeat as a placement (see pack)
  *   GET  /api/view/file?path=/abs/part.stl         desktop only: raw bytes
  *
  * Reading arbitrary local paths is what a desktop app does (Finder hands it a
@@ -99,6 +100,9 @@ export function fileWatcher(broadcast) {
  *   [u32 nPos, nIdx, nFaces, nBodies, nNameBytes, nNrm][f32 pos][f32 nrm][u32 idx][u32 face first,count…][u32 body first,count…][utf8 JSON names]
  * nNrm is 0 or nPos: the importer's exact surface normals, when it had them.
  * Bodies are triangle ranges, one per imported solid, so the viewer can show, hide and explode them one by one.
+ * A repeated part (importCadFile with `instances`) has the range of the body it repeats and, in its names entry,
+ * `of` (that body's index) and `at` (the rows of the rigid 3x4 from that body's vertices to its own): web/cadbuf.js
+ * reads it, and writes it out in full for a project file or a shared link. Without one the layout is as it always was.
  */
 export function pack(m) {
   // Import already returns these exact element types. Reuse them instead of
@@ -114,7 +118,8 @@ export function pack(m) {
   const bodies = new Uint32Array(bodyList.length * 2);
   bodyList.forEach((b, i) => { bodies[2 * i] = b.first; bodies[2 * i + 1] = b.count; });
   // each body: its name, or {name, path, color, material, opacity, rides: the body of this file it stays on} when the file says more (the viewer takes both)
-  const names = Buffer.from(JSON.stringify(bodyList.map((b) => (b.path || b.color || b.material || b.rides != null ? { name: b.name, path: b.path ?? [], color: b.color ?? null, ...(b.material && { material: b.material }), ...(b.opacity < 1 && { opacity: b.opacity }), ...(b.rides != null && { rides: b.rides }) } : b.name))), 'utf8');
+  const entry = (b) => (b.path || b.color || b.material || b.rides != null ? { name: b.name, path: b.path ?? [], color: b.color ?? null, ...(b.material && { material: b.material }), ...(b.opacity < 1 && { opacity: b.opacity }), ...(b.rides != null && { rides: b.rides }) } : b.name);
+  const names = Buffer.from(JSON.stringify(bodyList.map((b) => { const e = entry(b); return b.of == null ? e : { ...(typeof e === 'string' ? { name: e } : e), of: b.of, at: b.at }; })), 'utf8');
   const head = Uint32Array.of(pos.length, idx.length, m.faces.length, bodyList.length, names.length, nrm.length);
   return Buffer.concat([...[head, pos, nrm, idx, faces, bodies].map((a) => Buffer.from(a.buffer, a.byteOffset, a.byteLength)), names]);
 }
@@ -582,13 +587,14 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
       const deflection = parseFloat(req.query.deflection || '0.0008');
       const angular = parseFloat(req.query.angular || '0.5');   // radians a facet may turn; Send to Bambu Studio asks for 0.1 and a finer deflection
       // The same bytes, read the same way, by the same importer: the import made last time is on disk.
-      const key = crypto.createHash('sha1').update(src.buffer).update(`|${path.basename(src.name)}|${deflection}${angular === 0.5 ? '' : `|${angular}`}|${IMPORT_STAMP}`).digest('hex');
+      const instances = req.query.instances === '1';   // the viewer's own loads: a repeated part once (web/cadbuf.js); a caller that does not ask gets every body written out
+      const key = crypto.createHash('sha1').update(src.buffer).update(`|${path.basename(src.name)}|${deflection}${angular === 0.5 ? '' : `|${angular}`}${instances ? '|instances' : ''}|${IMPORT_STAMP}`).digest('hex');
       const file = IMPORT_DIR && path.join(IMPORT_DIR, key);
       let packed = file && await fs.readFile(file).catch(() => null), timings = { cached: true };
       if (packed) fs.utimes(file, new Date(), new Date()).catch(() => {});   // read again: the last to be pruned
       else if (importing.has(key)) ({ packed, timings } = await importing.get(key).then((r) => ({ ...r, timings: { ...r.timings, shared: true } })));
       else {
-        const job = importCadFile(src.buffer, { name: src.name, linearDeflection: deflection, angularDeflection: angular }).then((m) => ({ packed: pack(m), timings: m.timings ?? {} })).finally(() => importing.delete(key));
+        const job = importCadFile(src.buffer, { name: src.name, linearDeflection: deflection, angularDeflection: angular, instances }).then((m) => ({ packed: pack(m), timings: m.timings ?? {} })).finally(() => importing.delete(key));
         importing.set(key, job);
         ({ packed, timings } = await job);
         if (file) fs.mkdir(IMPORT_DIR, { recursive: true }).then(() => fs.writeFile(`${file}.tmp`, packed)).then(() => fs.rename(`${file}.tmp`, file)).catch(() => {});   // a cache: never half a file under the real name
