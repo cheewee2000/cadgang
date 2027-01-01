@@ -317,7 +317,7 @@ const modelBox = () => model.children.reduce((b, m) => b.union(boxNow(m)), new T
 function moveRest(ms, M, before) {
   const back = M.clone().invert(), seen = new Set();
   for (const m of ms) {
-    for (const g of [m.geometry, m.userData.edges?.geometry]) { if (!g || seen.has(g)) continue; seen.add(g); before?.(g); g.applyMatrix4(M); }
+    for (const g of [m.geometry, m.userData.edges?.geometry]) { if (!g || seen.has(g)) continue; seen.add(g); before?.(g); g.applyMatrix4(M); delete g.boundsTree; }   // its ray tree answers for the old place: every caller, so a tree that is there is current
     if (m.userData.home) { m.userData.home.premultiply(M).multiply(back); m.userData.restBox = null; }
   }
   return seen;
