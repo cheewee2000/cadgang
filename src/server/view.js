@@ -25,6 +25,7 @@ import os from 'node:os';
 import express from 'express';
 import { execFile } from 'node:child_process';
 import { importCadFileInWorker as importCadFile } from '../core/step.js';
+import { bodiesOf, compareBodies } from '../core/compare.js';
 import { deployShare } from './vercel.js';
 import { gangToken, gangProjects, gangPost } from './gang.js';
 
@@ -134,6 +135,7 @@ export function pack(m) {
  *                                       a new one first and waits up to ?wait= seconds (default 3)
  *   GET     /api/view/screen.png        the image alone
  *   POST    /api/view/open {paths}      tell every open page to open these files (the MCP tool)
+ *   POST    /api/view/compare {old, new}  desktop only: what changed between two revisions, body by body
  *   GET     /api/view/gang              Post to gang: {on} (a cadgang.com token is saved) and the user's projects
  *   POST    /api/view/gang {subject, png, slug|title, label, note}  post the file on screen to cadgang.com
  *   GET|PUT /api/view/parts?subject=    per-file explode axes and maxima, by body name
@@ -312,15 +314,17 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
   });
 
   // CAPTURE: the page's clean picture, written straight to the Desktop with no dialog. A name already there gets -2, -3…
-  r.post('/capture', express.raw({ type: 'image/png', limit: '200mb' }), async (req, res, next) => {
+  // A review report (web/report.js) goes the same way, as text/html.
+  r.post('/capture', express.raw({ type: ['image/png', 'text/html'], limit: '200mb' }), async (req, res, next) => {
     try {
       if (!mayReadLocal(req)) throw Object.assign(new Error('Capture writes to this computer\'s Desktop: only from the desktop app'), { status: 403 });
       const png = req.body;
-      if (!Buffer.isBuffer(png) || png.subarray(0, 8).toString('latin1') !== '\x89PNG\r\n\x1a\n') throw Object.assign(new Error('Send the picture as the raw image/png body'), { status: 400 });
-      const base = path.basename(String(req.query.name || '')).replace(/\.png$/i, '').replace(/[^\w.-]+/g, '_').replace(/^\.+/, '') || 'cadgang';
+      const ext = req.is('text/html') ? 'html' : 'png';
+      if (!Buffer.isBuffer(png) || (ext === 'png' && png.subarray(0, 8).toString('latin1') !== '\x89PNG\r\n\x1a\n')) throw Object.assign(new Error('Send the picture as the raw image/png body'), { status: 400 });
+      const base = path.basename(String(req.query.name || '')).replace(/\.(png|html)$/i, '').replace(/[^\w.-]+/g, '_').replace(/^\.+/, '') || 'cadgang';
       const dir = process.env.CADGANG_CAPTURE_DIR || path.join(os.homedir(), 'Desktop');   // the env is for tests
       for (let n = 1; ; n++) {
-        const file = path.join(dir, `${base}${n > 1 ? `-${n}` : ''}.png`);
+        const file = path.join(dir, `${base}${n > 1 ? `-${n}` : ''}.${ext}`);
         try { await fs.writeFile(file, png, { flag: 'wx' }); return res.json({ path: file, name: path.basename(file) }); } catch (e) { if (e.code !== 'EEXIST' || n > 99) throw e; }
       }
     } catch (e) { next(e); }
@@ -454,6 +458,29 @@ export function viewRouter({ dataDir, broadcast = () => {}, pointed = async () =
       res.json({ ok: true, paths });
     } catch (e) { next(e); }
   });
+
+  // COMPARE: what changed between two revisions of a model, body by body (src/core/compare.js). `old` and `new` are
+  // paths on this computer; one left out is the file on screen. Read here, so no window has to be open. The page's
+  // Compare with… makes the same list from the meshes it holds (web/compare.js), and takes any format it opens.
+  const bodiesAt = async (p) => {
+    if (!path.isAbsolute(p)) throw Object.assign(new Error(`'${p}' is not an absolute path (a file dropped into the window has none: pass both old and new)`), { status: 400 });
+    const name = path.basename(p), buffer = await fs.readFile(p).catch((e) => { throw Object.assign(new Error(`Cannot read '${p}': ${e.code || e.message}`), { status: 400 }); });
+    if (CAD_EXT.test(name)) return bodiesOf(await importCadFile(buffer, { name, linearDeflection: 0.0008 }));   // the viewer's own deflection (/tessellate)
+    if (/\.stl$/i.test(name)) {   // a mesh is one body, named for its file
+      const { STLLoader } = await import('../../web/vendor/jsm/loaders/STLLoader.js');
+      return [{ name, positions: new STLLoader().parse(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength)).getAttribute('position').array }];
+    }
+    throw Object.assign(new Error(`'${name}': compare reads STEP, IGES, BREP and STL by path. For another format, open one revision in a window and use Compare with… there`), { status: 400 });
+  };
+  r.post('/compare', safe(async (req, res) => {
+    if (!mayReadLocal(req)) throw Object.assign(new Error('Comparing files by path is only available in the desktop app, or from this computer'), { status: 403 });
+    const given = ['old', 'new'].map((k) => String(req.body?.[k] || ''));
+    if (!given[0] && !given[1]) throw Object.assign(new Error('old, new: the two revisions as absolute paths (leave one out for the file on screen)'), { status: 400 });
+    const [a, b] = given.map((p) => p || subjectOf(req));
+    if (!a || !b) throw Object.assign(new Error('No file is on screen: pass both old and new'), { status: 400 });
+    const [olds, news] = await Promise.all([a, b].map((s) => Promise.all(s.split('|').map(bodiesAt)).then((l) => l.flat())));   // several files in one window are one model
+    res.json({ files: { old: a, new: b }, ...compareBodies(olds, news) });
+  }));
 
   // Drawing: the page registers a request; Claude reads it, asks its questions, sends the spec; the
   // active page renders the sheet and posts the HTML back, which is written next to the model.

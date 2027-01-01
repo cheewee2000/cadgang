@@ -40,6 +40,9 @@ import {
   brepDistance, brepBBox, compoundParts, looseBounds,
 } from '../core/brep.js';
 
+import { bodiesOf, measureBody } from '../core/compare.js';
+import { editDelta } from '../core/delta.js';
+
 import { pack } from './view.js';
 
 /** A sketch with nothing in it yet — where drawing on an empty cell starts. */
@@ -154,6 +157,67 @@ export function cellsRouter(doc, rootDir, { project = {} } = {}) {
     // A scrub redraws on every step: ten times coarser keeps up, and the release refines it.
     return req.query.draft === '1' ? Math.min(5, auto * 10) : auto;
   };
+
+  // --------------------------------------------------------------------- delta
+
+  /**
+   * What an edit did to the bodies (src/core/delta.js). `seen` is the output as last measured, with the file and
+   * revision it stands for (a document opened at another folder counts its revisions again): an edit's "before".
+   * Measures only, so the old model is neither kept nor built a second time.
+   * ponytail: one baseline a document, not one a session. Two Claude sessions editing one document in the same
+   * moment can read each other's edit in a delta; key it by session if that comes up.
+   */
+  let seen = null;
+  const stamped = (bodies) => ({ file: doc.filePath, revision: doc.revision, bodies });
+  const bodyMeasures = new Map();   // a body's key and name → its measures: a body the kernel did not rebuild is not measured again
+  function outputBodies(shape, name) {
+    // The window's own mesh (/live asks for the same tolerance), so a changed part is meshed once for both.
+    const t = tessellateBodies(shape, { tolerance: tolerance({ query: {} }, shape) }, name);
+    // tessellateBodies makes one body of each part of an assembly, and otherwise one of each solid: a body's key is its part's, or its place in the shape
+    const kids = compoundParts.of(shape), parts = kids?.length === t.bodies.length ? kids : null;
+    return bodiesOf(t).map((b, i) => {
+      const key = (parts ? parts[i].__key : shape.__key && (t.bodies.length > 1 ? `${shape.__key}#${i}` : shape.__key)) ?? null, k = key && `${key}\n${b.name}`;
+      if (k && bodyMeasures.has(k)) return bodyMeasures.get(k);
+      const m = { name: b.name, key, faces: b.faces, ...measureBody(b) };
+      if (k) { if (bodyMeasures.size >= 4096) bodyMeasures.delete(bodyMeasures.keys().next().value); bodyMeasures.set(k, m); }
+      return m;
+    });
+  }
+  /** The output as it stands, read from the cell cache alone; null when a cell would have to be built for it. */
+  async function cachedOutput() {
+    if (!doc.terminal) return stamped([]);   // an empty document: whatever the first cell makes is added
+    await initBrep();
+    const release = await acquireBuild(), scope = beginBrepScope();
+    try {
+      const target = doc.terminal;   // read with the kernel in hand: an edit may have landed while this waited for it
+      const run = target && await evaluateCellsSettled(doc, target, { stopOnError: false, quick: true, cachedOnly: true });
+      return run?.value ? stamped(outputBodies(run.value, target)) : null;
+    } catch { return null; } finally { scope.dispose(); release(); }
+  }
+  /**
+   * Called before an edit whose delta will be asked for (/evaluate?delta=1). Nearly always the answer is already
+   * here: the last delta's own "after". When the document moved since (the user turned a knob, a cold start), the
+   * output is read from the cell cache, and if it is not all there the edit goes without a delta: it never waits
+   * on a build of the model it is about to replace.
+   */
+  r.post('/baseline', async (req, res) => {
+    try {
+      if (seen?.revision !== doc.revision || seen.file !== doc.filePath) seen = await cachedOutput();
+      res.json({ baseline: !!seen });
+    } catch (e) { fail(res, e); }
+  });
+  function deltaSince(run, query) {
+    // An output that did not build has no bodies to compare, and the report says why. The baseline stands for the
+    // broken revision too, so the fix is compared with the last model that built.
+    if (!run.value) { if (seen) seen.revision = doc.revision; return undefined; }
+    const was = seen?.file === doc.filePath ? seen : null; let bodies;
+    try { bodies = outputBodies(run.value, run.target); } catch { seen = null; return undefined; }   // an output with no solid to mesh: no delta, and the evaluation is not failed for it
+    seen = stamped(bodies);
+    if (!was) return 'no baseline: the model before this edit was not in the cache';
+    let expect = null;
+    try { expect = query.expect ? JSON.parse(query.expect) : null; } catch { /* listed without the flag */ }
+    return editDelta(was.bodies, bodies, { expect: Array.isArray(expect) ? expect.map(String) : null, cell: query.edited ?? null });
+  }
 
   // ------------------------------------------------------------------ document
 
@@ -436,6 +500,9 @@ export function cellsRouter(doc, rootDir, { project = {} } = {}) {
    * without shipping any geometry. This is the cheap "did my edit work" call,
    * and every broken cell is reported in one pass; `stopOnError=1` stops at the
    * first failure and returns its error alone.
+   *
+   * `delta=1` adds what changed in the output's bodies since the baseline (POST /baseline, then the edit, then this):
+   * `edited` is the cell the edit was to and `expect` a JSON list of the body names it was meant to change.
    */
   r.get('/evaluate', async (req, res) => {
     try {
@@ -460,6 +527,7 @@ export function cellsRouter(doc, rootDir, { project = {} } = {}) {
           assertions: run.assertions,
           assertionsPass: run.assertionsPass,
           measures: shape ? measuresOf(shape) : null,
+          ...(req.query.delta === '1' && target === doc.terminal && { delta: deltaSince(run, req.query) }),
         });
       } finally {
         scope.dispose();

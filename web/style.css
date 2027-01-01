@@ -327,8 +327,17 @@ footer > * { white-space: nowrap; }
 .status.err { color: var(--signal-red); }
 
 /* Joints panel: one block per joint under the bodies */
-.joints { position: relative; z-index: 2; display: flex; flex-direction: column; gap: var(--sp-2); max-height: 40%; overflow: auto; box-sizing: border-box; min-width: 120px; max-width: 70vw; background: var(--paper); border: var(--bw-hair) solid var(--rule); padding: var(--sp-2); font-size: var(--fs-12); letter-spacing: var(--ls-label); }
-.joints[hidden] { display: none; }
+.joints, .compare { position: relative; z-index: 2; display: flex; flex-direction: column; gap: var(--sp-2); max-height: 40%; overflow: auto; box-sizing: border-box; min-width: 120px; max-width: 70vw; background: var(--paper); border: var(--bw-hair) solid var(--rule); padding: var(--sp-2); font-size: var(--fs-12); letter-spacing: var(--ls-label); }
+.joints[hidden], .compare[hidden] { display: none; }
+/* COMPARE (web/compare.js): the other revision over this one; a row for each body that changed */
+.compare .cmp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); }
+.compare .cmp-bar button { text-transform: uppercase; font-size: var(--fs-12); padding: 2px var(--sp-2); }
+.compare .cmp-note { white-space: normal; overflow-wrap: anywhere; }
+.compare .cmp-row { display: flex; align-items: center; gap: var(--sp-2); cursor: pointer; white-space: nowrap; padding-top: var(--sp-1); border-top: var(--bw-hair) solid var(--rule); }
+.compare .cmp-row:hover .cmp-name { text-decoration: underline; }
+.compare .cmp-name { flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; }
+.compare .cmp-what { flex: none; margin-left: auto; padding-left: var(--sp-3); }   /* right-justified, as a body's material is */
+.compare .cmp-sw { display: inline-block; flex: none; width: 9px; height: 9px; border: var(--bw-hair) solid var(--rule); }
 .states { position: relative; z-index: 2; display: flex; flex-direction: column; gap: var(--sp-2); max-height: 30%; overflow: auto; box-sizing: border-box; min-width: 120px; max-width: 70vw; background: var(--paper); border: var(--bw-hair) solid var(--rule); padding: var(--sp-2); font-size: var(--fs-12); letter-spacing: var(--ls-label); }
 .states[hidden] { display: none; }
 .states.folded > :not(.joints-head) { display: none; }
