@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
-import { normalizeJoint, jointMatrix, solvePoses, clampValue, pitchFor, sweepJoints } from '../web/joints.js';
+import { normalizeJoint, jointMatrix, solvePoses, clampValue, pitchFor, sweepJoints, limitsText } from '../web/joints.js';
 
 const J = (o) => normalizeJoint({ id: 'j', body: 'b#0', origin: [0, 0, 0], axis: [0, 0, 1], ...o });
 const at = (m, p) => new THREE.Vector3(...p).applyMatrix4(m).toArray().map((v) => Math.round(v * 1e6) / 1e6 + 0);
@@ -154,4 +154,11 @@ test('a sweep tests against the ray tree a body already has, and builds none for
   assert.equal(g.boundsTree, mine);
   assert.equal(meshes.get('far#0').geometry.boundsTree, undefined);
   assert.deepEqual(r.contacts.map((c) => [c.body, c.spans]), [['wall#0', [[13, 13]]]]);   // as the test above finds with trees of its own
+});
+
+test('limits in the status line: both ends joined, one end in words, never a bare …', () => {
+  assert.equal(limitsText(0, 12.5, 'mm'), '0…12.5mm');
+  assert.equal(limitsText(0, null, 'mm'), 'from 0mm');
+  assert.equal(limitsText(undefined, 0.7, '°'), 'up to 0.7°');
+  assert.equal(limitsText(null, null, '°'), 'no limits');
 });

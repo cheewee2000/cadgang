@@ -26,7 +26,7 @@ import { parseDxf } from './dxf.js';
 import { creaseEdges } from './edges.js';
 import { readCad, subGeometry, atToMatrix, flatCad, fromRest, atRest, restBox } from './cadbuf.js';
 import { explodeSteps, radialOffsets, cylinders } from './explode.js';
-import { normalizeJoint, solvePoses, sweepJoints, valueRange, clampValue, pitchFor, turns, eulerOf, planeAxes, JOINT_LABEL } from './joints.js';
+import { normalizeJoint, solvePoses, sweepJoints, valueRange, clampValue, limitsText, pitchFor, turns, eulerOf, planeAxes, JOINT_LABEL } from './joints.js';
 import { renderDrawing } from './drawing.js';
 import { createMeasure, cylinderFit, sphereFit } from './measure.js';
 import { NURBSCurve } from 'three/addons/curves/NURBSCurve.js';
@@ -2291,7 +2291,7 @@ const checkTol = () => Math.max(0.1, 0.001 * (bbox ? bbox.getSize(new THREE.Vect
 function checkJoints() {
   say('checking joints…', false, true);
   setTimeout(() => {   // let the status paint before the sweep holds the thread
-    const res = sweep({ steps: CHECK_STEPS, tol: checkTol(), free: true }), fmt = (r, [a, b]) => (a === b ? `${a}` : `${a}…${b}`) + r.unit;
+    const res = sweep({ steps: CHECK_STEPS, tol: checkTol(), free: true }), n = (x) => +x.toFixed(2), fmt = (r, [a, b]) => (a === b ? `${n(a)}` : `${n(a)}…${n(b)}`) + r.unit;   // a sweep step is a 120th of the range: 12.0833 says no more than 12.08
     const crash = res.flatMap((r) => r.contacts.filter((c) => !c.always).map((c) => ({ r, c })));
     const fits = res.flatMap((r) => r.contacts.filter((c) => c.always).map((c) => `${r.label} on ${c.label}`));
     const text = crash.map(({ r, c }) => `${r.label} hits ${c.label} at ${c.spans.map((s) => fmt(r, s)).join(', ')}`);
@@ -2323,7 +2323,7 @@ function snapLimits(res) {
     const up = Math.min(...spans.map(([a]) => a).filter((a) => a > v)), dn = Math.max(...spans.map(([, b]) => b).filter((b) => b < v));
     if (Number.isFinite(up)) j.max = Math.max(v, edge(up - step, up));
     if (Number.isFinite(dn)) j.min = Math.min(v, edge(dn + step, dn));
-    if (Number.isFinite(up) || Number.isFinite(dn)) { j.value = clampValue(j, j.value); out.push(`${r.label} ${j.min ?? '…'}…${j.max ?? '…'}${r.unit}`); }
+    if (Number.isFinite(up) || Number.isFinite(dn)) { j.value = clampValue(j, j.value); out.push(`${r.label} ${limitsText(j.min, j.max, r.unit)}`); }
   }
   return out;
 }

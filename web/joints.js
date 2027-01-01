@@ -68,6 +68,8 @@ export function normalizeJoint(j) {
   return out;
 }
 
+/** A joint's limits for the status line: both ends, or the one that is set in words (a missing end as "…" beside the "…" that joins them read "0……mm"). */
+export const limitsText = (min, max, unit = '') => (min != null && max != null ? `${min}…${max}${unit}` : min != null ? `from ${min}${unit}` : max != null ? `up to ${max}${unit}` : 'no limits');
 export function clampValue(j, v) {
   if (j.min != null) v = Math.max(j.min, v);
   if (j.max != null) v = Math.min(j.max, v);
