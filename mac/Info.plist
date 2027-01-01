@@ -45,6 +45,14 @@
         <string>gltf</string><string>glb</string><string>fbx</string><string>dxf</string>
       </array>
     </dict>
+    <!-- In Finder's Open With, never the default: an .ai belongs to Illustrator (main.swift DEFAULT_EXTS). -->
+    <dict>
+      <key>CFBundleTypeName</key><string>Adobe Illustrator artwork</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>com.adobe.illustrator.ai-image</string></array>
+      <key>CFBundleTypeExtensions</key><array><string>ai</string></array>
+    </dict>
   </array>
   <key>UTExportedTypeDeclarations</key>
   <array>
