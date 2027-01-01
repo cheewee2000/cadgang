@@ -528,6 +528,12 @@ export function brepHasSolid(shape) {
   try { return ex.More(); } finally { ex.delete(); }
 }
 
+/** Does the shape hold nothing at all, not a vertex? What an intersection of two shapes apart, or a cut that took everything, hands back. */
+export function brepIsEmpty(shape) {
+  const ex = new OC.TopExp_Explorer(shape.wrapped, OC.TopAbs_ShapeEnum.TopAbs_VERTEX, OC.TopAbs_ShapeEnum.TopAbs_SHAPE);
+  try { return !ex.More(); } finally { ex.delete(); }
+}
+
 /** A shape passes the kernel's full check, geometry included: what a rescue's result must do before it is believed. */
 export function brepIsValid(shape) {
   const check = new OC.BRepCheck_Analyzer(shape.wrapped, true, false);
@@ -1591,22 +1597,24 @@ export function brepHelix(radius, pitch, height, { center = [0, 0, 0], axis = [0
 /** Offset every face of a solid outward by `distance` (inward when negative). */
 export function brepOffset(shape, distance) {
   if (!distance) throw new GraphError('Offset distance cannot be zero');
+  // what on the part was too small for it is measured and added by the caller (ops.js offsetOf)
+  const nothing = () => new GraphError(`offset by ${distance} mm left nothing: some feature of the part is thinner than ${2 * -distance} mm and collapsed`);
   return attempt('offset', () => {
+    let solid;
     try {
       const out = track(kernel().makeOffset(shape, distance));
       // A body with fillets meeting at a corner comes back as a bare shell, which no boolean accepts
       // ("This shape has not type, it is null"): close it into the solid it bounds.
-      return kernel().iterTopo(out.wrapped, 'solid').next().done ? track(kernel().makeSolid([out])) : out;
+      solid = kernel().iterTopo(out.wrapped, 'solid').next().done ? track(kernel().makeSolid([out])) : out;
     } catch (e) {
       // "SolidFromShell": OCCT 8 hands back a compound of loose faces where OCCT 7 gave a null shape, and makeSolid refuses it
-      if (distance < 0 && /null|not type|SolidFromShell/i.test(String(e?.message))) {
-        throw new GraphError(
-          `offset by ${distance} mm left nothing: some feature of the part is thinner than ${2 * -distance} mm and collapsed — ` +
-          `a fillet with a radius under the wall thickness is the usual one (shell BEFORE filleting, or fillet with radius ≥ wall)`
-        );
-      }
+      if (distance < 0 && /null|not type|SolidFromShell/i.test(String(e?.message))) throw nothing();
       throw e;
     }
+    // In by exactly half the part's thickness the two sides meet, and the kernel calls that done: a solid of no volume.
+    // A shell cut with it came back the solid block, with no error.
+    if (distance < 0 && Math.abs(kernel().measureVolume(solid)) < 1e-9) throw nothing();
+    return solid;
   });
 }
 
@@ -1917,18 +1925,26 @@ export function tessellateBodies(shape, opts = {}, name = 'body') {
   const add = (s, label) => {
     const t = tessellate(s, opts), count = t.indices.length / 3, hex = HEX_IN_NAME.exec(label)?.[1];
     meshes.push(t);
-    bodies.push({ first, count, name: hex ? label.replace(HEX_IN_NAME, '').trim() : label, ...(hex && { color: [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) }) });
+    // key: what built this body (its part's key, or its place in a keyed shape), for a caller that tells a rebuilt body from a kept one
+    bodies.push({ first, count, name: hex ? label.replace(HEX_IN_NAME, '').trim() : label, ...(hex && { color: [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) }), ...(s.__key && { key: s.__key }) });
     first += count;
   };
+  const each = (whole, solids, names) => solids.forEach((solid, i) => { const s = track(kernel().cast(solid)); if (whole.__key) s.__key = `${whole.__key}#${i}`; add(s, names[i]); });   // keyed by its place in a keyed shape: the next look is a lookup
+  const open = (kids, names) => { let at = 0; for (const k of kids) { const n = brepBodies(k); part(k, n, names.slice(at, at + n), names[at] ?? name); at += n; } };
+  // A part is one body. A part whose solids carry different names is an assembly inside this one (an assembly cell handed
+  // on as the next one's input, a named group within one cell): its own parts when they are known, else its solids, each by
+  // its name. Taken as one body it was drawn, listed and compared under its first part's name, the other names lost.
+  const part = (k, n, mine, label) => {
+    if (mine.length !== n || mine.every((x) => x === mine[0])) return add(k, label);
+    const kids = compoundParts.of(k);
+    if (kids?.length) open(kids, mine); else each(k, [...kernel().iterTopo(k.wrapped, 'solid')], mine);
+  };
   const kids = compoundParts.of(shape);
-  if (kids?.length) {
-    const names = partsOf(shape)?.flatMap((p) => Array(p.count).fill(p.name || name)) ?? [];
-    let solid = 0;
-    for (const k of kids) { add(k, names[solid] ?? name); solid += brepBodies(k); }
-  } else {
+  if (kids?.length) open(kids, partsOf(shape)?.flatMap((p) => Array(p.count).fill(p.name || name)) ?? []);
+  else {
     const solids = namedSolids(shape, name);
     if (solids.length < 2) add(shape, solids[0]?.name ?? name);
-    else solids.forEach(({ solid, name: n }, i) => { const s = track(kernel().cast(solid)); if (shape.__key) s.__key = `${shape.__key}#${i}`; add(s, n); });   // keyed by its place in a keyed shape: the next look is a lookup
+    else each(shape, solids.map((x) => x.solid), solids.map((x) => x.name));
   }
   return { ...mergeMeshes(meshes), bodies };
 }

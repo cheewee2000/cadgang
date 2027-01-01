@@ -153,7 +153,7 @@ brep — every operation is a pure function: shape in, new shape out. Nothing is
     false never does): each seam is filleted inside a tube cut out around it and fused back, stopping setback short of
     the seam's ends and fading to nothing over runout (default 3 × radius); one radius only; chamfer(shape, edgeQuery, distance | {distances:[a,b], face:faceQuery}
     | {distance, angle, face}); shell(shape, faceQuery|null, thickness) — POSITIVE hollows INWARD, negative grows outward,
-    null query seals a void; shell BEFORE filleting whenever a fillet radius is under the wall thickness (the inward offset
+    null query seals a void; shell BEFORE filleting whenever a fillet radius is not over the wall thickness (the inward offset
     collapses such a fillet and the shell fails); lofts and other cornered curved bodies shell by whole-body offset, which can only OPEN planar faces; offset(shape, distance) grows every face (negative shrinks);
     pushPull(shape, planarFaceQuery, distance) — Press Pull: move faces out (+) or in (−);
     draft(shape, faceQuery, deg, {pull=[0,0,1], neutralAt}) tapers faces for mould release, faces staying put on the

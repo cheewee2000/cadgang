@@ -176,9 +176,8 @@ export function cellsRouter(doc, rootDir, { project = {} } = {}) {
     // The window's own mesh (/live asks for the same tolerance), so a changed part is meshed once for both.
     const t = tessellateBodies(shape, { tolerance: tolerance({ query: {} }, shape) }, name);
     // tessellateBodies makes one body of each part of an assembly, and otherwise one of each solid: a body's key is its part's, or its place in the shape
-    const kids = compoundParts.of(shape), parts = kids?.length === t.bodies.length ? kids : null;
     return bodiesOf(t).map((b, i) => {
-      const key = (parts ? parts[i].__key : shape.__key && (t.bodies.length > 1 ? `${shape.__key}#${i}` : shape.__key)) ?? null, k = key && `${key}\n${b.name}`;
+      const key = t.bodies[i].key ?? null, k = key && `${key}\n${b.name}`;
       if (k && bodyMeasures.has(k)) return bodyMeasures.get(k);
       const m = { name: b.name, key, faces: b.faces, ...measureBody(b) };
       if (k) { if (bodyMeasures.size >= 4096) bodyMeasures.delete(bodyMeasures.keys().next().value); bodyMeasures.set(k, m); }

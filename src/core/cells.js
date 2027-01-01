@@ -692,11 +692,15 @@ function cellKey(cell, inputKeys) {
 }
 
 const versionsOf = new Map();   // cell id -> the keys of its cached versions
+// A cached assembly's parts, found by their keys when asked. The entry's own shape knows them too: it is what stands in
+// when a later cell puts this assembly inside another, and without them it was one body there, its parts' names lost.
+const kidsOf = (kids) => () => kids.map((k) => resultCache.get(k)?.shape ?? keptShape(k));
 
 function cacheResult(key, value, logs, checks, flats = [], id = null, dir = null) {
   if (resultCache.size >= RESULT_CACHE_LIMIT) forget(resultCache.keys().next().value);
   const shape = setParts(value.clone(), partsOf(value)); shape.__key = key;   // keyed, so it can stand in as a part of a cached assembly
   const entry = { shape, kids: childKeys(value), logs, checks, flats, id };
+  if (entry.kids) adoptChildren(shape, kidsOf(entry.kids));
   resultCache.set(key, entry);
   if (id) (versionsOf.get(id) ?? versionsOf.set(id, new Set()).get(id)).add(key);
   if (dir) diskWrite(dir, key, entry);
@@ -737,6 +741,7 @@ function diskRead(dir, key) {
     if (meta.app !== APP) return null;
     const shape = setParts(brepFromBuffer(fs.readFileSync(base + '.brep')), meta.parts); shape.__key = key;
     const entry = { shape, kids: meta.kids, logs: meta.logs || [], checks: meta.checks || [], flats: meta.flats || [], id: meta.id };
+    if (entry.kids) adoptChildren(shape, kidsOf(entry.kids));
     if (resultCache.size >= RESULT_CACHE_LIMIT) forget(resultCache.keys().next().value);
     resultCache.set(key, entry);
     if (entry.id) (versionsOf.get(entry.id) ?? versionsOf.set(entry.id, new Set()).get(entry.id)).add(key);
@@ -879,7 +884,7 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
       const named = partsOf(hit.shape)?.map((p) => (hit.id && hit.id !== cell.id && p.name === hit.id ? { ...p, name: cell.id } : p));
       results.set(cell.id, setParts(trackBrepShape(hit.shape.clone()), named));
       results.get(cell.id).__key = key;   // the shape's identity for the measure memo (cellapi.js)
-      if (hit.kids) adoptChildren(results.get(cell.id), () => hit.kids.map((k) => resultCache.get(k)?.shape ?? keptShape(k)));   // and its parts, while they are cached
+      if (hit.kids) adoptChildren(results.get(cell.id), kidsOf(hit.kids));   // and its parts, while they are cached
       keys.set(cell.id, key);
       previous = results.get(cell.id);
       previousKey = key;
@@ -903,10 +908,14 @@ function* evaluateCellsSteps(doc, targetId, { stopOnError = true, checks = doc.c
         checked: entry.checks, flats: entry.flats, logs: compiled.logs, quick: unmeasured,
       }));
       entry.logs = compiled.logs.map((l) => ({ ...l }));
+      // A ref that did not build came in as null, and compound() leaves a null out: the assembly builds, a part short.
+      // That stays (one broken part must not blank the assembly), and the log says which part, so nobody has to count bodies.
+      const missing = (cell.refs ?? []).filter((dep) => !results.get(dep)).map((dep) => `'${dep}'`);
+      if (missing.length) entry.logs.push({ level: 'warn', text: `${missing.join(', ')} did not build, so this cell ran with null in ${missing.length === 1 ? 'its' : 'their'} place: what it made is missing ${missing.length === 1 ? 'that part' : 'those parts'}. Fix ${missing.join(', ')} first.` });
       // An assertion cell measures; it does not model. Its result is whatever
       // came in, so a check can be dropped anywhere in the stack without
       // becoming a link in the chain that later cells depend on.
-      results.set(cell.id, asserting ? input : nameParts(checkCellResult(value, cell.id), cell.id));   // its solids are named for the cell in a STEP file
+      results.set(cell.id, asserting ? input : nameParts(checkCellResult(value, cell.id, entry.logs), cell.id));   // its solids are named for the cell in a STEP file
       // An assertion cell is TRANSPARENT to the running "that": it does not
       // become the previous result, so the next cell sees what it would have
       // seen if the check were not there. Otherwise dropping a check into the

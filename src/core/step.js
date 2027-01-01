@@ -317,9 +317,11 @@ export function stepParents(buffer) {
   for (const m of text.matchAll(/#(\d+)\s*=\s*PRODUCT\s*\(\s*'((?:[^']|'')*)'/g)) prod.set(m[1], unq(m[2]));
   for (const m of text.matchAll(/#(\d+)\s*=\s*PRODUCT_DEFINITION_FORMATION(?:_WITH_SPECIFIED_SOURCE)?\s*\([^;]*?#(\d+)\s*(?:,\s*\.\w+\.\s*)?\)\s*;/g)) formation.set(m[1], m[2]);
   for (const m of text.matchAll(/#(\d+)\s*=\s*PRODUCT_DEFINITION\s*\(\s*'(?:[^']|'')*'\s*,\s*'(?:[^']|'')*'\s*,\s*#(\d+)/g)) def.set(m[1], prod.get(formation.get(m[2])));
+  // Walked by the definitions themselves, not their names: a part named like the assembly above it (a one-part
+  // export, both called 'lid') was its own parent by name, and its path was that name 64 times over.
   for (const m of text.matchAll(/NEXT_ASSEMBLY_USAGE_OCCURRENCE\s*\([^#;]*#(\d+)\s*,\s*#(\d+)/g)) {
-    const parent = def.get(m[1]), child = def.get(m[2]);
-    if (parent == null || child == null) continue;
+    const [, parent, child] = m;
+    if (def.get(parent) == null || def.get(child) == null) continue;
     if (!up.has(child)) up.set(child, parent);
     kids.set(parent, (kids.get(parent) ?? 0) + 1);
   }
@@ -329,7 +331,7 @@ export function stepParents(buffer) {
     for (let p = up.get(child), guard = 0; p != null && guard < 64; p = up.get(p), guard++) path.unshift(p);
     if (tops.size === 1 && tops.has(path[0])) path.shift();
     if (path.length && kids.get(path[path.length - 1]) === 1 && !kids.has(child)) path.pop();
-    out.set(child, path);
+    if (!out.has(def.get(child))) out.set(def.get(child), path.map((p) => def.get(p)));
   }
   return out;
 }

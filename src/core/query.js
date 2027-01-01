@@ -411,6 +411,14 @@ export class Query {
         const d = dot(e.d.normal, vec);
         return signed ? d >= cos : Math.abs(d) >= cos;
       },
+      // which way the nearest one does face: a top 20° off +z reads as such, which the faces' centres alone do not say
+      miss: (list) => {
+        const flat = list.filter((e) => e.d.normal);
+        if (!flat.length) return 'none of them has a normal';
+        const off = (e) => { const d = dot(e.d.normal, vec); return Math.acos(Math.max(-1, Math.min(1, signed ? d : Math.abs(d)))) / RAD; };
+        const best = flat.reduce((a, b) => (off(b) < off(a) ? b : a));
+        return `the nearest is ${Math.round(off(best) * 10) / 10}° off that direction (the tolerance is ${toleranceDeg}°), a ${best.d.kind} centred at [${best.d.center.join(', ')}] whose normal is [${best.d.normal.join(', ')}]`;
+      },
     });
   }
 

@@ -600,23 +600,28 @@ export function offset(shape, distance) {
 function offsetOf(s, distance, open = []) {
   try { return brepOffset(s, distance); } catch (e) {
     if (!(e instanceof GraphError && /left nothing/.test(e.message))) throw e;
-    let hint = '';
+    let hint = '', curved = true;
     try {
       const d = -distance, n = (v) => +v.toFixed(2), { size } = bbox(s);
       const walls = [0, 1, 2].map((k) => 2 - new Set(open.filter((v) => Math.abs(v[k]) > 0.99).map((v) => Math.sign(v[k]))).size);
       const room = size.map((c, k) => (walls[k] ? c / walls[k] : Infinity)), thin = Math.min(...room), k = room.indexOf(thin);
-      if (d >= thin) hint = ` Measured: the part is ${size.map(n).join(' × ')} mm, so ${n(d)} mm in from ${walls[k] === 2 ? 'both sides' : 'one side'} leaves nothing along ${'xyz'[k]} — stay under ${n(thin)} mm.`;
+      if (d >= thin) hint = `. Measured: the part is ${size.map(n).join(' × ')} mm, so ${n(d)} mm in from ${walls[k] === 2 ? 'both sides' : 'one side'} leaves nothing along ${'xyz'[k]} — stay under ${n(thin)} mm.`;
       else {
-        const rounds = enumerate(s, 'face').filter(({ element, d: f }) => {
-          if (!(f.radius > 0 && f.radius < d && (f.kind === 'CYLINDER' || f.kind === 'SPHERE'))) return false;   // ponytail: a torus (a fillet along a curved edge) has two radii and is not counted
+        const faces = enumerate(s, 'face');
+        curved = faces.some((f) => f.d.kind !== 'PLANE');
+        // a round of exactly the distance collapses too (R2 corners, 2 mm in), so it is counted: the advice is a radius OVER the wall
+        const rounds = faces.filter(({ element, d: f }) => {
+          if (!(f.radius > 0 && f.radius < d + 1e-6 && (f.kind === 'CYLINDER' || f.kind === 'SPHERE'))) return false;   // ponytail: a torus (a fillet along a curved edge) has two radii and is not counted
           const at = element.pointOnSurface(0.5, 0.5), out = element.normalAt(at), mid = f.bbox.min.map((c, k) => (c + f.bbox.max[k]) / 2);
           const convex = vdot(vsub(at.toTuple(), mid), out.toTuple()) > 0;
           at.delete(); out.delete();
           return convex;
         }).map((e) => e.d).sort((a, b) => a.radius - b.radius);
-        if (rounds.length) hint = ` Measured: ${rounds.length} rounded face${rounds.length === 1 ? '' : 's'} on the part ${rounds.length === 1 ? 'has' : 'have'} a radius under ${n(d)} mm (the smallest R${n(rounds[0].radius)}, at [${rounds[0].center.map(n).join(', ')}]) — shell or offset before rounding, or stay under ${n(rounds[0].radius)} mm.`;
+        if (rounds.length) hint = `. Measured: ${rounds.length} rounded face${rounds.length === 1 ? '' : 's'} on the part ${rounds.length === 1 ? 'has' : 'have'} a radius ${rounds.at(-1).radius < d - 1e-6 ? 'under' : 'no larger than'} ${n(d)} mm (the smallest R${n(rounds[0].radius)}, at [${rounds[0].center.map(n).join(', ')}]) — shell or offset before rounding, or stay under ${n(rounds[0].radius)} mm.`;
       }
     } catch { /* the message stands as it was */ }
+    // nothing measured: the usual cause, unless the part has no round on it to blame
+    if (!hint && curved) hint = ' — a fillet with a radius no larger than the wall thickness is the usual one (shell BEFORE filleting, or fillet with a radius over the wall)';
     throw new GraphError(e.message + hint);
   }
 }

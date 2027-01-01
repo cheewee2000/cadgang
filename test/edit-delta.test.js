@@ -37,6 +37,14 @@ test('the delta is one line a changed body, and flags the ones the edit was not 
   assert.equal(editDelta(olds, [coarse, ...olds.slice(1)]), 'no body changed (6)');
   assert.equal(editDelta(olds, [box('base', [0, 0, 0], [60, 40, 5], 'b2'), ...olds.slice(1)]), 'no body changed (6)');
 
+  // a part of several solids: the further ones are numbered, 'posts 2', and are the cell's own all the same
+  const posts = ['posts', 'posts 2', 'posts 3'].map((name, i) => box(name, [10 * i, 0, 0], [3, 3, 8], `q${i}`));
+  assert.deepEqual(editDelta([], [...posts, box('posts holder', [0, 0, -2], [30, 3, 2], 'h')], { cell: 'posts' }), {
+    changed: ['posts: added, 72 mm³, 3 × 3 × 8 mm', 'posts 2: added, 72 mm³, 3 × 3 × 8 mm', 'posts 3: added, 72 mm³, 3 × 3 × 8 mm'],
+    alsoChanged: ['posts holder: added, 180 mm³, 30 × 3 × 2 mm'],
+    unchanged: 0,
+  });
+
   const many = Array.from({ length: 14 }, (_, i) => box(`part_${i}`, [0, 0, 10 * i], [5 + i, 5, 5], `p${i}`));
   const d = editDelta([], many, { cap: 10 });
   assert.equal(d.changed.length, 11);
@@ -85,4 +93,28 @@ test('an edit over HTTP answers with its delta, and the baseline is never built 
   clearCellCache();
   assert.deepEqual(await api('/baseline', 'POST'), { baseline: false });
   assert.match((await api('/evaluate?delta=1')).delta, /^no baseline/);
+});
+
+test('an assembly handed on as the next cell\'s input keeps its bodies apart: the delta names the part that changed', async () => {
+  doc.clear(); clearCellCache();
+  const add = async (cell) => { await api('/baseline', 'POST'); await api('/', 'POST', cell); return (await api(`/evaluate?stopOnError=0&delta=1&edited=${cell.id}`)).delta; };
+  await add({ id: 'tray', code: 'export default ({ brep }) => brep.box(40, 30, 4);' });
+  assert.deepEqual(await add({ id: 'tray_with_post', code: "export const params = { h: 12 }; export default ({ p, brep, input }) => brep.compound(input, brep.name(brep.translate(brep.box(6, 6, p.h), [0, 0, 4]), 'post'));" }),
+    { changed: ['post: added, 432 mm³, 6 × 6 × 12 mm'], unchanged: 1 });
+  // the output is now an assembly (tray, post) inside an assembly: it was one body called 'tray', so the cap read as the tray growing and the post going
+  assert.deepEqual(await add({ id: 'tray_with_cap', code: "export default ({ brep, input }) => brep.compound(input, brep.name(brep.translate(brep.box(10, 10, 2), [12, 0, 4]), 'cap'));" }),
+    { changed: ['cap: added, 200 mm³, 10 × 10 × 2 mm'], unchanged: 2 });
+  assert.deepEqual(await edit('tray_with_post', { params: { h: 16 } }), { changed: ['post: volume +144 mm³ (+33.33%), box max z +4'], unchanged: 2 });
+  await api('/baseline', 'POST');
+  await api('/tray_with_post', 'DELETE');
+  assert.deepEqual((await api('/evaluate?stopOnError=0&delta=1&edited=tray_with_post')).delta, { changed: ['post: removed (576 mm³)'], unchanged: 2 });
+});
+
+test('a cell that makes several solids is expected to change all of them', async () => {
+  doc.clear(); clearCellCache();
+  await api('/baseline', 'POST');
+  await api('/', 'POST', { id: 'standoff_posts', code: 'export default ({ brep }) => brep.linearPattern(brep.box(4, 4, 8), [10, 0, 0], 4);' });
+  const delta = (await api('/evaluate?stopOnError=0&delta=1&edited=standoff_posts')).delta;
+  assert.equal(delta.alsoChanged, undefined);
+  assert.deepEqual(delta.changed.map((l) => l.split(':')[0]), ['standoff_posts', 'standoff_posts 2', 'standoff_posts 3', 'standoff_posts 4']);
 });
