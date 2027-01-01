@@ -9,7 +9,7 @@
  *
  * parseDxf(text, { THREE, NURBSCurve }) → { parts: [{ lines: Float32Array, name }], skipped: { TEXT: n, … } }
  */
-export function parseDxf(text, { THREE, NURBSCurve }) {
+export function parseDxf(text, { THREE, NURBSCurve, chord = 0 }) {   // chord: how far a line may stand off the arc it stands for, in the drawing's units (0: 72 lines to a circle)
   const rows = text.split(/\r\n|\r|\n/);
   const tags = [];
   for (let i = 0; i + 1 < rows.length; i += 2) tags.push([parseInt(rows[i], 10), rows[i + 1].trim()]);
@@ -55,7 +55,7 @@ export function parseDxf(text, { THREE, NURBSCurve }) {
     }
   }
   const arcPts = (cx, cy, z, r, a0, sweep, flip = 1) => {
-    const n = Math.max(4, Math.ceil(Math.abs(sweep) / (Math.PI * 2) * 72));
+    const n = Math.max(4, Math.ceil(Math.abs(sweep) / (Math.PI * 2) * 72), chord > 0 && r > chord ? Math.ceil(Math.abs(sweep) / (2 * Math.acos(1 - chord / r))) : 0);
     const out = [];
     for (let k = 0; k <= n; k++) { const a = a0 + sweep * k / n; out.push([flip * (cx + r * Math.cos(a)), cy + r * Math.sin(a), z]); }
     return out;

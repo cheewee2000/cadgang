@@ -301,6 +301,8 @@ app.get(['/', '/view'], (req, res) => res.sendFile(path.join(ROOT, 'web', 'view.
 // The cell stack is its own page; it shares the server and the kernel with the viewer, nothing else.
 app.get('/cells', (req, res) => res.sendFile(path.join(ROOT, 'web', 'cells.html')));
 app.get('/softgoods', (req, res) => res.sendFile(path.join(ROOT, 'web', 'softgoods.html')));
+// The one module of src/core the viewer runs too: Compare with… makes its change list in the page, from the meshes it holds.
+app.get('/core/compare.js', (req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(ROOT, 'src', 'core', 'compare.js')));
 // Static assets revalidate rather than sit in the cache for days, so a deploy takes effect
 // on the next load instead of whenever the proxy's default lifetime happens to expire.
 app.use(express.static(path.join(ROOT, 'web'), { setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));

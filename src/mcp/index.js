@@ -425,6 +425,36 @@ if (process.env.KNIFE_TAB) {
   register();
   setInterval(register, 30_000).unref();
 }
+server.registerTool(
+  'cadgang_compare',
+  {
+    title: 'What changed between two revisions',
+    description: `Compare two revisions of a model, body by body: which bodies are unchanged, renamed, moved, changed, added or removed. Use it after editing a model to check the edit changed only what was asked (keep a copy of the file before the edit as 'old'), or when the user has a new revision of a file and asks what is different.
+
+'old' and 'new' are absolute paths on this computer: STEP, IGES, BREP, or STL (one body). Leave one out to compare against the file on screen. Nothing on the user's screen changes; no window has to be open when both are given.
+
+Bodies are paired by name, then by shape (volume, area, bounding box, how the shape lies), never by mesh: the same file exported twice reads "same": true. A body named by the importer ("body 3") is paired by shape alone.
+
+Returns { files, same, bodies: {old, new}, counts, changes, tolerances }. Each change has 'change', 'name' and the body's index in its file ('old', 'new'), then:
+  - moved: 'by' [dx, dy, dz] mm (its centroid), 'distance' mm, 'turned' degrees (null when the body's own symmetry hides the turn)
+  - changed: 'volume' {old, new, delta, percent} mm³, 'box' {old, new, delta} as [minx, miny, minz, maxx, maxy, maxz] mm, 'faces' {old, new} when the count of B-rep faces differs
+  - renamed: 'was', the old name (moved and changed carry 'was' too when the name changed with it)
+  - added, removed: 'volume', 'box'
+'tolerances' says how small a change is not seen (fractions of volume, area and size): unchanged means within them, not identical.`,
+    inputSchema: {
+      old: z.string().optional().describe('absolute path of the earlier revision (default: the file on screen)'),
+      new: z.string().optional().describe('absolute path of the later revision (default: the file on screen)'),
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (a) => {
+    try {
+      const r = await call('/view/compare', { method: 'POST', body: a });
+      return { content: [{ type: 'text', text: JSON.stringify(r) }], structuredContent: r };   // one line: a box is six numbers, not six lines
+    } catch (e) { return fail(e); }
+  }
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);
 console.error(`cadgang-mcp-server ${VERSION} connected (target: ${BASE})`);

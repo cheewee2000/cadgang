@@ -187,15 +187,17 @@ function insetGeometry(geo, tol) {
  * parts) are not tested. Add both if a real assembly misses a crash.
  */
 export function sweepJoints(meshes, joints, { steps = 36, gap = 0, tol = 0, only = null, size = 100 } = {}) {
-  const bvh = new Map();
-  for (const [k, m] of meshes) {
-    m.geometry.computeBoundingBox();
-    // the still side's own BVH, and the moving side's (pulled in by tol). Tested pair by pair with bvhcast:
-    // three-mesh-bvh 0.8.3's intersectsGeometry read crashes no triangle pair has (with no BVH on the other side,
-    // at every step; with one, on faces sliding flush), and bvhcast agrees with testing every triangle by hand.
-    m.geometry.boundsTree = new MeshBVH(m.geometry, { indirect: true });
-    bvh.set(k, { still: m.geometry.boundsTree, moving: tol > 0 ? new MeshBVH(insetGeometry(m.geometry, tol), { indirect: true }) : m.geometry.boundsTree });
-  }
+  for (const m of meshes.values()) m.geometry.computeBoundingBox();
+  // the still side's own BVH, and the moving side's (pulled in by tol). Tested pair by pair with bvhcast:
+  // three-mesh-bvh 0.8.3's intersectsGeometry read crashes no triangle pair has (with no BVH on the other side,
+  // at every step; with one, on faces sliding flush), and bvhcast agrees with testing every triangle by hand.
+  // Each is made when a pair first needs it, and the still one is the viewer's own ray tree when it has built it
+  // (dropped whenever the geometry is rewritten, so one that is there is current). Making both for every body on
+  // every call was 2.5 s of an 8.6 s Check on a 116-body, 1.5 M-triangle watch: a Check sweeps three times, and
+  // one part moves. Both hang off the geometry, which repeated parts share (web/cadbuf.js).
+  const inset = new Map();   // geometry → its pulled-in tree
+  const stillTree = (k) => { const g = meshes.get(k).geometry; return (g.boundsTree ??= new MeshBVH(g, { indirect: true })); };
+  const movingTree = (k) => { const g = meshes.get(k).geometry; if (!(tol > 0)) return stillTree(k); if (!inset.has(g)) inset.set(g, new MeshBVH(insetGeometry(g, tol), { indirect: true })); return inset.get(g); };
   const boxAt = (k, M) => meshes.get(k).geometry.boundingBox.clone().applyMatrix4(M).expandByScalar(gap / 2);
   const out = [];
   for (const j of joints) {
@@ -204,7 +206,8 @@ export function sweepJoints(meshes, joints, { steps = 36, gap = 0, tol = 0, only
     const vals = Array.from({ length: steps + 1 }, (_, i) => +(lo + ((hi - lo) * i) / steps).toFixed(4));
     const poses = vals.map((v) => solvePoses(joints.map((x) => (x === j ? { ...x, value: v } : x))));
     const keys = [...meshes.keys()], I = new THREE.Matrix4();
-    const at = (P, k) => P.get(k) ?? I;
+    // where body k's geometry stands: its pose, over its home when it is a repeated part drawing the first one's geometry
+    const at = (P, k) => { const M = P.get(k) ?? I, H = meshes.get(k).userData.home; return H ? M.clone().multiply(H) : M; };
     const carried = new Set([j.body]);   // the joint's part and every part riding on it: a range of one value (min = max) moves nothing, yet sits somewhere
     for (let grew = true; grew;) { grew = false; for (const x of joints) if (x.parent && carried.has(x.parent) && !carried.has(x.body)) { carried.add(x.body); grew = true; } }
     const moving = keys.filter((k) => carried.has(k));
@@ -215,8 +218,8 @@ export function sweepJoints(meshes, joints, { steps = 36, gap = 0, tol = 0, only
         const A = at(P, a), B = at(P, b);
         if (!boxAt(a, A).intersectsBox(boxAt(b, B))) continue;
         const BtoA = A.clone().invert().multiply(B), g = meshes.get(b).geometry;
-        const touch = bvh.get(a).moving.bvhcast(bvh.get(b).still, BtoA, { intersectsTriangles: (t1, t2) => t1.intersectsTriangle(t2) })
-          || (gap > 0 && bvh.get(a).moving.closestPointToGeometry(g, BtoA, {}, {}, 0, gap));
+        const touch = movingTree(a).bvhcast(stillTree(b), BtoA, { intersectsTriangles: (t1, t2) => t1.intersectsTriangle(t2) })
+          || (gap > 0 && movingTree(a).closestPointToGeometry(g, BtoA, {}, {}, 0, gap));
         if (touch) hits.set(b, [...new Set([...(hits.get(b) ?? []), i])]);
       }
     });

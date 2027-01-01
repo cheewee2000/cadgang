@@ -4,6 +4,7 @@
  * assembly path (a STEP file carries names and colours, not materials), and the user's pick per
  * body, kept per file. Plastic keeps the file's own colour; everything else has its real one.
  */
+import { restBox } from './cadbuf.js';
 
 // color: sRGB hex. metal 0/1, rough 0..1, trans 0/1 (clear: refracts), ior for the clear ones.
 // density: g/cm³, for the weight estimate (plastic as PLA/ABS, tin plate as the steel under it, PCB as FR-4)
@@ -123,13 +124,13 @@ const WEAVE = {
 };
 // ponytail: the weave is in the geometry's own units, taken as millimetres (a STEP's, a cell's); a glTF in metres wants the world scale, as the RENDER's grain has
 function weave(THREE, mat, kind, m) {
-  if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
-  const size = m.geometry.boundingBox.getSize(new THREE.Vector3()).toArray(), along = new THREE.Vector3().setComponent(size.indexOf(Math.max(...size)), 1);   // webbing runs along the body's longest side
+  const size = restBox(m).getSize(new THREE.Vector3()).toArray(), along = new THREE.Vector3().setComponent(size.indexOf(Math.max(...size)), 1);   // webbing runs along the body's longest side
   mat.customProgramCacheKey = () => `weave${kind}`;
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.weaveA = { value: along };
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWeaveP, vWeaveN;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWeaveP = position; vWeaveN = normal;');
+    sh.uniforms.weaveM = { value: m.userData.home ?? new THREE.Matrix4() };   // a repeated part's vertices are the first one's: its own millimetres are those moved to its rest place
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWeaveP, vWeaveN; uniform mat4 weaveM;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWeaveP = (weaveM * vec4(position, 1.0)).xyz; vWeaveN = mat3(weaveM) * normal;');
     // it fades to the plain colour once a yarn is under about two pixels: a moiré otherwise
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWeaveP, vWeaveN; uniform vec3 weaveA;')
       .replace('#include <map_fragment>', `#include <map_fragment>

@@ -24,20 +24,22 @@ import { stepSolidStyles } from './stepstyle.js';
  * The 32-bit heap caps at 2–4 GB, so a very large file fails here with a
  * message that says so instead of "not a valid STEP".
  */
-export function importCadFileInWorker(buffer, opts = {}, { timeoutMs = 600_000 } = {}) {
+export function importCadFileInWorker(buffer, { onProgress, ...opts } = {}, { timeoutMs = 600_000 } = {}) {
   return new Promise((resolve, reject) => {
     const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
     const copy = new Uint8Array(bytes.byteLength); copy.set(bytes); // transfer our own copy, not the caller's
-    const w = new Worker(fileURLToPath(new URL('./stepworker.js', import.meta.url)), { workerData: { buffer: copy, opts }, transferList: [copy.buffer] });
+    const w = new Worker(fileURLToPath(new URL('./stepworker.js', import.meta.url)), { workerData: { buffer: copy, opts: { ...opts, progress: !!onProgress } }, transferList: [copy.buffer] });
     const mb = (bytes.byteLength / 1048576).toFixed(0);
     const timer = setTimeout(() => { w.terminate(); reject(new Error(`Gave up reading '${opts.name || 'file'}' (${mb} MB) after ${timeoutMs / 1000} s`)); }, timeoutMs);
     const started = performance.now();
     const done = (fn) => (v) => { clearTimeout(timer); fn(v); };
-    w.once('message', done((msg) => {
+    const finished = done((msg) => {
       if (!msg.ok) return reject(new Error(outOfMemory(msg.error) ? tooBig(opts.name, mb) : msg.error));
       msg.m.timings = { ...msg.m.timings, workerRoundTripMs: +(performance.now() - started).toFixed(2) };
       resolve(msg.m);
-    }));
+    });
+    // onProgress(stage, fraction) cannot cross to the worker, so the worker posts each step back (stepworker.js)
+    w.on('message', (msg) => (msg.progress ? onProgress?.(...msg.progress) : finished(msg)));
     w.once('error', done((e) => reject(new Error(outOfMemory(e?.message) ? tooBig(opts.name, mb) : String(e?.message || e)))));
     w.once('exit', (code) => { if (code !== 0) done(reject)(new Error(tooBig(opts.name, mb))); });
   });
@@ -71,14 +73,19 @@ const native = () => process.env.CADGANG_OCCT || BUILT;   // the variable is for
 const hasNative = () => process.env.CADGANG_WASM !== '1' && fs.existsSync(native());
 
 /** Run cadgang-occt on the buffer; returns what occt-import-js's Read*File returns. */
-async function readNative(buffer, name, linearDeflection, angularDeflection, timeoutMs) {
+async function readNative(buffer, name, linearDeflection, angularDeflection, timeoutMs, instances = false, onProgress = null) {
   const ext = String(name).toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
   const fmt = ext === 'igs' || ext === 'iges' ? 'iges' : ext === 'brep' ? 'brep' : 'step';
   const tmp = path.join(os.tmpdir(), `cadgang-${process.pid}-${randomUUID()}.${fmt}`);
   await fs.promises.writeFile(tmp, buffer);
   try {
-    const out = await new Promise((resolve, reject) => execFile(native(), [fmt, tmp, String(linearDeflection), String(angularDeflection)],
-      { encoding: 'buffer', maxBuffer: 2 ** 32, timeout: timeoutMs, killSignal: 'SIGKILL' }, (e, stdout) => e ? reject(e) : resolve(stdout)));
+    const out = await new Promise((resolve, reject) => {
+      const child = execFile(native(), [fmt, tmp, String(linearDeflection), String(angularDeflection), ...(instances ? ['instances'] : []), ...(onProgress ? ['progress'] : [])],
+        { encoding: 'buffer', maxBuffer: 2 ** 32, timeout: timeoutMs, killSignal: 'SIGKILL' }, (e, stdout) => e ? reject(e) : resolve(stdout));
+      // Asked with `progress`, the importer says where it is on stderr, "P <stage> <0..1>" (mac/occt/importer-utils.hpp).
+      // A line cut in two by a chunk reads as a coarser number or as nothing; the next line puts it right.
+      if (onProgress) child.stderr?.on('data', (d) => { for (const m of String(d).matchAll(/^P (\w+) ([\d.]+)$/gm)) onProgress(m[1], +m[2]); });
+    });
     return { success: true, ...parseNative(out) };
   } catch (e) {
     // Stopped here, by the clock: the worker's own timeout only ends the worker, and the importer went on for as long as OCCT's healing took (a core, for an hour)
@@ -87,15 +94,20 @@ async function readNative(buffer, name, linearDeflection, angularDeflection, tim
   }
   finally { fs.promises.rm(tmp, { force: true }); }
 }
-/** main.cpp's stream → what occt-import-js returns: { meshes, root } (root is null from an older binary). */
+/** main.cpp's stream → what occt-import-js returns: { meshes, root } (root is null from an older binary).
+ *  A mesh the binary wrote as a repeat of an earlier one (asked for with `instances`) is { name, color, of, at }:
+ *  the earlier mesh's index and the rows of the rigid 3x4 that takes that mesh's vertices to this one's. */
 export function parseNative(buf) {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength), meshes = [];
   let o = 0;
   const u32 = () => { const v = dv.getUint32(o, true); o += 4; return v; };
   const f32s = (n) => { const a = new Float32Array(n); for (let i = 0; i < n; i++, o += 4) a[i] = dv.getFloat32(o, true); return a; };
   for (let nameLen; (nameLen = u32()) !== 0xFFFFFFFF;) {
+    const again = nameLen === 0xFFFFFFFE;   // a repeated part (asked for with `instances`): no triangles, an earlier mesh and a placement
+    if (again) nameLen = u32();
     const name = buf.subarray(o, o + nameLen).toString('utf8'); o += nameLen;
     const color = dv.getUint8(o++) ? Array.from(f32s(3)) : null;
+    if (again) { const of = u32(), at = []; for (let i = 0; i < 12; i++, o += 8) at.push(dv.getFloat64(o, true)); meshes.push({ name, color, of, at }); continue; }
     const nv = u32(), position = f32s(nv * 3);
     const normal = dv.getUint8(o++) ? f32s(nv * 3) : null;
     const nt = u32(), index = new Uint32Array(nt * 3);
@@ -113,21 +125,33 @@ export function parseNative(buf) {
   return { meshes, root: o < buf.byteLength ? node() : null };
 }
 
+// OCCT reads a STEP colour as sRGB and hands back linear light; the page (and stepstyle.js, from the text) speak sRGB
+const srgb = (color) => (Array.isArray(color) && color.length === 3 ? color.map((c) => +(c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055).toFixed(3)) : null);
+
 // A face entity, not the letters: SURFACE_STYLE_USAGE and SURFACE_SIDE_STYLE (a colour, in an export of nothing) have FACE in them.
 const hasFaces = (buf) => ['ADVANCED_FACE', 'FACE_SURFACE', 'FACE_BOUND', 'FACE_OUTER_BOUND', 'TRIANGULATED_FACE'].some((t) => buf.indexOf(t) >= 0);
+
+/** p moved by the rows of a 3x4 (`at`), or turned only (a normal). */
+const moved = (at, x, y, z, turnOnly = false) => [0, 4, 8].map((r) => at[r] * x + at[r + 1] * y + at[r + 2] * z + (turnOnly ? 0 : at[r + 3]));
 
 /**
  * buffer: Buffer|Uint8Array of the CAD file.
  * Options: name (filename, picks the reader by extension), linearDeflection
- * (bounding-box ratio, smaller = finer), angularDeflection (radians).
+ * (bounding-box ratio, smaller = finer), angularDeflection (radians), instances,
+ * onProgress(stage, fraction): called as the native importer goes, stage 'parse' | 'transfer' | 'mesh' and how far
+ * through it (0..1, a count of parts, not of time). The WASM importer says nothing until it is done.
  * Returns { name, positions, normals, indices, faces:[{first,count}], bbox,
  *           vertexCount, triangleCount, faceCount, timings }. Geometry stays in
  * typed arrays; metadata is plain JavaScript.
+ * With `instances` (the viewer asks: the native importer only, the WASM one has no such thing to say), a part the
+ * file places more than once is in the triangles once. Each later body of it is { of, at } besides its name and
+ * colour: the body it repeats and the rows of the rigid 3x4 from that body's vertices to its own; its first and
+ * count are that body's, and no face is listed for it twice. Everyone else gets every body written out, as before.
  */
-export async function importCadFile(buffer, { name = 'import.step', linearDeflection = 0.001, angularDeflection = 0.5, timeoutMs = 590_000 } = {}) {
+export async function importCadFile(buffer, { name = 'import.step', linearDeflection = 0.001, angularDeflection = 0.5, timeoutMs = 590_000, instances = false, onProgress = null } = {}) {
   const started = performance.now();
   const readStarted = performance.now();
-  let result = hasNative() ? await readNative(buffer, name, linearDeflection, angularDeflection, timeoutMs) : null;
+  let result = hasNative() ? await readNative(buffer, name, linearDeflection, angularDeflection, timeoutMs, instances, onProgress) : null;
   // The native importer died on the file (1 of 2,573 on one Mac: Standard_OutOfRange); the WASM build of the
   // same importer reads it. A file it merely refuses, the WASM one refuses too, so that is not tried twice.
   const importer = result && !(result.died && buffer.byteLength < 150 * 1048576) ? 'native' : 'wasm';
@@ -151,18 +175,24 @@ export async function importCadFile(buffer, { name = 'import.step', linearDeflec
   // Merge sub-meshes, re-offsetting vertex indices and face triangle ranges.
   const mergeStarted = performance.now();
   let vTotal = 0, iTotal = 0;
-  for (const m of result.meshes) {
+  const drawn = result.meshes.filter((m) => m.of == null);   // the rest repeat one of these
+  for (const m of drawn) {
     vTotal += m.attributes.position.array.length / 3;
     iTotal += m.index.array.length;
   }
   const positions = new Float32Array(vTotal * 3);
   // OCCT's exact surface normals; null if any mesh lacks them (the viewer then averages its own).
-  let normals = result.meshes.every((m) => m.attributes.normal?.array?.length === m.attributes.position.array.length) ? new Float32Array(vTotal * 3) : null;
+  let normals = drawn.every((m) => m.attributes.normal?.array?.length === m.attributes.position.array.length) ? new Float32Array(vTotal * 3) : null;
   const indices = new Uint32Array(iTotal);
   const faces = [];
   const bodies = []; // one per imported solid: {first, count, name} in triangles
   let vOff = 0, iOff = 0;
   for (const m of result.meshes) {
+    if (m.of != null) {   // a repeat: the first one's triangles, its own name and colour
+      const first = bodies[m.of], named = String(m.name || '').trim();
+      bodies.push({ first: first.first, count: first.count, name: named && !/^Open CASCADE/i.test(named) ? named : `body ${bodies.length + 1}`, color: srgb(m.color), of: m.of, at: m.at });
+      continue;
+    }
     positions.set(m.attributes.position.array, vOff * 3);
     normals?.set(m.attributes.normal.array, vOff * 3);
     const idx = m.index.array;
@@ -170,9 +200,7 @@ export async function importCadFile(buffer, { name = 'import.step', linearDeflec
     const triOff = iOff / 3, triCount = idx.length / 3;
     // OCCT's writer names unnamed solids after itself ("Open CASCADE STEP translator 7.6 1.2"); say "body 2".
     const raw = String(m.name || '').trim();
-    // OCCT reads a STEP colour as sRGB and hands back linear light; the page (and stepstyle.js, from the text) speak sRGB
-    const color = Array.isArray(m.color) && m.color.length === 3 ? m.color.map((c) => +(c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055).toFixed(3)) : null;
-    bodies.push({ first: triOff, count: triCount, name: raw && !/^Open CASCADE/i.test(raw) ? raw : `body ${bodies.length + 1}`, color });
+    bodies.push({ first: triOff, count: triCount, name: raw && !/^Open CASCADE/i.test(raw) ? raw : `body ${bodies.length + 1}`, color: srgb(m.color) });
     const brep = Array.isArray(m.brep_faces) && m.brep_faces.length ? m.brep_faces : null;
     if (brep) {
       for (const f of brep) {
@@ -205,6 +233,11 @@ export async function importCadFile(buffer, { name = 'import.step', linearDeflec
   // Weld duplicated vertices along B-rep face borders (triangle order is
   // preserved, so the face ranges stay valid).
   const bbox = positionsBBox(positions);
+  // The box is the whole model's, repeats in their own places too: the weld below is as fine as it was with every body written out.
+  if (bbox) for (const b of bodies) if (b.of != null) for (let i = b.first * 3, end = (b.first + b.count) * 3; i < end; i++) {
+    const v = indices[i] * 3, p = moved(b.at, positions[v], positions[v + 1], positions[v + 2]);
+    for (let k = 0; k < 3; k++) { if (p[k] < bbox.min[k]) bbox.min[k] = p[k]; if (p[k] > bbox.max[k]) bbox.max[k] = p[k]; }
+  }
   const diag = bbox ? Math.hypot(bbox.max[0] - bbox.min[0], bbox.max[1] - bbox.min[1], bbox.max[2] - bbox.min[2]) : 1;
   const weldStarted = performance.now();
   const welded = weldVertices(positions, indices, Math.max(diag * 1e-6, 1e-5), normals);

@@ -39,3 +39,8 @@ protected:
 
 UnitsMethods_LengthUnit LinearUnitToLengthUnit (ImportParams::LinearUnit linearUnit);
 bool TriangulateShape (TopoDS_Shape& shape, const ImportParams& params);
+
+// cadgang: how far along the import is, for the page's loading bar: "P <stage> <0..1>" on stderr, a line each time a
+// stage's hundredth changes (stages: parse, transfer, mesh). Only when main.cpp was asked to (`progress`).
+extern bool reportProgress;
+void Progress (const char* stage, double fraction);

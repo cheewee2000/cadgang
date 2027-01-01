@@ -12,6 +12,7 @@ import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
+import { fromRest } from './cadbuf.js';
 
 export function createMarkup({ THREE, renderer, scene, getCamera, orbit, getTargets, layer, tools, onChange, snap = null, planeAt = null, clipped = null, say = () => {}, tipAt = () => {} }) {
   const group = new THREE.Group();
@@ -64,7 +65,7 @@ export function createMarkup({ THREE, renderer, scene, getCamera, orbit, getTarg
   // A part moves by its explode offset and by its joint (a turn about an axis), so a mark rides its pose, not just its position.
   const IDENT = new THREE.Matrix4();
   const bodyOf = (item) => (item.body && byKey(item.body)) || null;
-  const poseOf = (item) => { const b = bodyOf(item); if (!b) return IDENT; b.updateMatrix(); return b.matrix; };
+  const poseOf = (item) => { const b = bodyOf(item); if (!b) return IDENT; b.updateMatrix(); return fromRest(b, b.matrix); };
   const toWorld = (item, p) => new THREE.Vector3(...p).applyMatrix4(poseOf(item)).toArray();
   /** A mark's points on screen, for hit tests: its body is found, and the canvas measured, once for the mark rather
    *  than once per point (1000 bodies and 40 strokes took 42 ms of every pointer move with no tool chosen). */
@@ -232,7 +233,7 @@ export function createMarkup({ THREE, renderer, scene, getCamera, orbit, getTarg
       if (!geo) {
         // projected onto the part in its pose now (explode offset, joint turn), then brought back to its rest frame
         part.updateMatrix(); part.updateMatrixWorld(true);
-        const M = part.matrix, world = at.clone().applyMatrix4(M);
+        const M = fromRest(part, part.matrix), world = at.clone().applyMatrix4(M);
         const turned = new THREE.Matrix4().extractRotation(M).multiply(basis);
         geo = new DecalGeometry(part, world, new THREE.Euler().setFromRotationMatrix(turned), new THREE.Vector3(w, h, Math.max(w, h) * 0.6));
         geo.applyMatrix4(M.clone().invert());
