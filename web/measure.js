@@ -22,6 +22,7 @@
  * ~50k; a grid or BVH is the upgrade for huge assemblies.
  */
 import * as THREE from 'three';
+import { fromRest } from './cadbuf.js';
 
 /** A cylinder through a face's triangles: axis, centre, radius, the frame (u, v), whether it closes
  *  (a full cylinder reads ⌀, a fillet R) and a point on it. Null when the triangles are not one. */
@@ -509,7 +510,7 @@ export function createMeasure({ THREE, scene, renderer, getCamera, model, layer,
     for (const [i, f] of ANCHORED[d.kind].entries()) {
       const m = i === 1 && d.kind !== 'dia' && d.kind !== 'rad' ? mB : mA, key = m && keyOf(m);
       if (!key) continue;
-      const inv = m.matrixWorld.clone().invert(), v = new THREE.Vector3(...d[f]);
+      const inv = fromRest(m).clone().invert(), v = new THREE.Vector3(...d[f]);
       d[f] = (f === 'u' || f === 'v' ? v.transformDirection(inv) : v.applyMatrix4(inv)).toArray();
       (d.on ??= {})[f] = key;
     }
@@ -521,7 +522,8 @@ export function createMeasure({ THREE, scene, renderer, getCamera, model, layer,
     for (const f of ANCHORED[d.kind] ?? []) {
       const v = new THREE.Vector3(...d[f]), m = d.on?.[f] && bodyOf(d.on[f]);
       if (m) m.updateMatrixWorld(true);   // applyExplode has just set the position; the matrix is only refreshed at the next frame
-      out[f] = m ? (f === 'u' || f === 'v' ? v.transformDirection(m.matrixWorld) : v.applyMatrix4(m.matrixWorld)) : v;
+      const M = m && fromRest(m);   // the body's own frame is its rest frame
+      out[f] = m ? (f === 'u' || f === 'v' ? v.transformDirection(M) : v.applyMatrix4(M)) : v;
     }
     return out;
   }
