@@ -24,6 +24,7 @@
 
 import { GraphError } from './errors.js';
 import { brepKernel, trackBrepShape, faceGeometry, tightBounds } from './brep.js';
+import { features, findHoles } from './features.js';
 
 const RAD = Math.PI / 180;
 const AXIS = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
@@ -280,12 +281,17 @@ function markSeams(edges) {
  * committing to an operation.
  */
 export function topology(shape) {
-  const faces = enumerate(shape, 'face').map((e) => e.d);
-  const edges = enumerate(shape, 'edge').map((e) => e.d);
+  const all = { faces: enumerate(shape, 'face'), edges: enumerate(shape, 'edge') };
+  const faces = all.faces.map((e) => e.d);
+  const edges = all.edges.map((e) => e.d);
   const bbox = tightBounds(shape);
+  // The holes are read on top of the list, and a shape they cannot be read from (a sheet, a kernel oddity) still gets its list.
+  let found;
+  try { found = features(all.faces, all.edges); } catch { /* no features section */ }
   return {
     bbox: { min: r4v(bbox.min), max: r4v(bbox.max) },
     counts: { faces: faces.length, edges: edges.length },
+    ...(found && { features: found }),
     faces,
     edges,
   };
@@ -509,6 +515,27 @@ export class Query {
     return this._add({ kind: 'filter', label: 'noSeams()', fn: (e) => !e.d.seam });
   }
 
+  /**
+   * The recognized holes (features.js): their walls, shoulders and floor for faces, the rims they open at for
+   * edges. `spec` narrows them: { diameter, form: 'simple' | 'counterbore' | 'countersink' | 'taper' | 'stepped', through }.
+   */
+  holes(spec = {}) {
+    const odd = Object.keys(spec).filter((k) => !['diameter', 'form', 'through'].includes(k));
+    if (odd.length) throw new GraphError(`.holes() filters on diameter, form and through, not '${odd.join("', '")}'`);
+    return this._add({
+      kind: 'reduce',
+      label: `holes(${JSON.stringify(spec)})`,
+      fn: (list, all, shape) => {
+        // ponytail: the shape is enumerated again to read its holes; hand the lists down if a query ever feels it
+        const keep = new Set(findHoles(enumerate(shape, 'face'), enumerate(shape, 'edge'))
+          .filter((h) => (spec.diameter === undefined || measureMatches(h.diameter, spec.diameter))
+            && (spec.form === undefined || h.form === spec.form) && (spec.through === undefined || h.through === spec.through))
+          .flatMap((h) => h[`${this.type}s`]));
+        return list.filter((e) => keep.has(e.d.i));
+      },
+    });
+  }
+
   /** Drop everything a sub-query would have matched. */
   exclude(build) {
     const sub = build(new Query(this.shape, this.type, []));
@@ -516,8 +543,8 @@ export class Query {
       kind: 'reduce',
       label: `exclude(${sub._chainLabel()})`,
       key: sub.key && ['exclude', sub.key],
-      fn: (list) => {
-        const dropped = new Set(sub._run(list).map((e) => e.d.i));
+      fn: (list, all, shape) => {
+        const dropped = new Set(sub._run(list, shape).map((e) => e.d.i));
         return list.filter((e) => !dropped.has(e.d.i));
       },
     });
@@ -590,9 +617,9 @@ export class Query {
       kind: 'reduce',
       label: `either(${subs.map((s) => s._chainLabel()).join(' | ')})`,
       key: subs.every((s) => s.key) && ['either', subs.map((s) => s.key)],
-      fn: (list) => {
+      fn: (list, all, shape) => {
         const keep = new Set();
-        for (const sub of subs) for (const e of sub._run(list)) keep.add(e.d.i);
+        for (const sub of subs) for (const e of sub._run(list, shape)) keep.add(e.d.i);
         return list.filter((e) => keep.has(e.d.i));
       },
     });
@@ -614,12 +641,13 @@ export class Query {
    * surviving candidates. `nearestTo` needs it: unit positions are only
    * comparable when both sides measure against the same population, and by the
    * time a reducer runs the list has usually been narrowed to one surface kind,
-   * whose bounding box is nothing like the whole shape's.
+   * whose bounding box is nothing like the whole shape's. The shape itself comes third, for `holes`, which
+   * reads faces and edges together.
    */
-  _run(list) {
+  _run(list, shape) {
     let out = list;
     for (const step of this.steps) {
-      out = step.kind === 'filter' ? out.filter(step.fn) : step.fn(out, list);
+      out = step.kind === 'filter' ? out.filter(step.fn) : step.fn(out, list, shape);
     }
     return out;
   }
@@ -631,7 +659,7 @@ export class Query {
    * the OCCT sub-shapes handed to a fillet belong to the shape being filleted.
    */
   resolveOn(shape) {
-    return this._run(enumerate(shape, this.type));
+    return this._run(enumerate(shape, this.type), shape);
   }
 
   _resolve() {
@@ -659,7 +687,7 @@ export class Query {
       if (!all.length) return ` The shape has no ${this.type}s at all.`;
       let list = all;
       for (const step of this.steps) {
-        const next = step.kind === 'filter' ? list.filter(step.fn) : step.fn(list, all);
+        const next = step.kind === 'filter' ? list.filter(step.fn) : step.fn(list, all, shape);
         if (!next.length) {
           const kinds = new Map();
           for (const e of list) kinds.set(e.d.kind, (kinds.get(e.d.kind) ?? 0) + 1);
@@ -928,7 +956,7 @@ function anchorCost(d, anchor, box) {
 // Each named step keeps the name and arguments it was called with (see Query.key). The labels above are for
 // reading and leave tolerances out, so they cannot stand in for this.
 for (const name of ['ofKind', 'planar', 'cylindrical', 'conical', 'spherical', 'toroidal', 'linear', 'circular', 'elliptical', 'along', 'facing',
-  'ofLength', 'ofArea', 'ofRadius', 'ofDiameter', 'largerThan', 'smallerThan', 'near', 'inBox', 'atExtreme', 'noSeams', 'nearestTo']) {
+  'ofLength', 'ofArea', 'ofRadius', 'ofDiameter', 'largerThan', 'smallerThan', 'near', 'inBox', 'atExtreme', 'noSeams', 'nearestTo', 'holes']) {
   const step = Query.prototype[name];
   Query.prototype[name] = function (...args) { const r = step.apply(this, args); if (r.steps.length > this.steps.length) r.steps[r.steps.length - 1].key = [name, args]; return r; };
 }

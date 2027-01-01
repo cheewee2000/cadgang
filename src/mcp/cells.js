@@ -185,6 +185,8 @@ q — q.faces(shape) / q.edges(shape), then chain filters. A revolved line reads
     'z' is both) — a drafted wall is a few degrees off its axis, so pass a wider tolerance or use .atExtreme()
   measure: ofLength(v,tol) ofArea(v,tol) ofRadius(v,tol) ofDiameter(v,tol) largerThan(v) smallerThan(v)
   place: near([x,y,z], dist) inBox([x,y,z],[x,y,z]) atExtreme('+z')
+  holes({diameter, form, through}): the recognized holes (cadgang_cells_topology's features.holes) — for faces their
+    walls, shoulders and floor, for edges the rims they open at: brep.chamfer(s, q.edges(s).holes({diameter: 3.2}).expect(8), 0.3)
   combine: either(s => s.linear(), s => s.circular()) exclude(s => s.facing('-z')) where(d => d.area > 10)
   finish: expect(n) — ASSERT the count and carry on; count(); one(); all(); explain()
   Kinds in topology and descriptors: PLANE CYLINDER CONE SPHERE TORUS, then BSPLINE_SURFACE / OFFSET_SURFACE for the rest.
@@ -607,6 +609,7 @@ The stack is evaluated after, and the answer says which cells no longer build ('
       title: 'Read the topology of a cell result',
       description: `Return every face and edge of a cell's solid with the properties a query filters on — this is how you SEE the model.
 
+  features.holes: the holes read from those faces, so you need not piece them together: form (simple, counterbore, countersink, taper, stepped), diameter (the narrowest bore), depth, through, at (centre of the mouth: the open end, the wider one, else the +x/+y/+z one), axis (from there into the hole), steps from the mouth inward when it has several, and its face and rim-edge numbers. Holes alike and evenly placed are ONE entry with count and pattern — line (pitch, along), grid (counts, pitch, along) or circle (bolt-circle diameter), each with centre — and 'at' is then its first hole. Only what is surely a hole is listed: no slot, no boss, no partial round, no hole cut in halves. A query picks them with .holes({diameter, form, through}).
   faces: id, surface kind, area, centroid, normal, bbox, adjacent edges
   edges: id, curve kind, length, midpoint, direction, adjacent faces
   measures: volume, surface area, bounding box
