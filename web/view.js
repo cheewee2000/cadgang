@@ -1607,9 +1607,9 @@ function finishLoad(name, ms, keep = false) {
   }
   $('#fileName').textContent = name;
   document.title = `CADgang · ${name}`;
-  $('#measures').textContent = $('#measures').dataset.box = `BOUNDING BOX ${size.x.toFixed(2)} × ${size.y.toFixed(2)} × ${size.z.toFixed(2)}`;   // data-box: what measure.js puts back when the last dimension goes
+  $('#measures').textContent = $('#measures').title = $('#measures').dataset.box = `BOUNDING BOX ${size.x.toFixed(2)} × ${size.y.toFixed(2)} × ${size.z.toFixed(2)}`;   // data-box: what measure.js puts back when the last dimension goes
   paintWeight();
-  $('#stats').textContent = `${model.children.length} BOD${model.children.length === 1 ? 'Y' : 'IES'} · ${segs ? `${segs.toLocaleString()} SEGS · ` : ''}${tris ? `${tris.toLocaleString()} TRIS · ` : ''}${verts.toLocaleString()} VERTS · ${ms} MS`;
+  $('#stats').textContent = $('#stats').title = `${model.children.length} BOD${model.children.length === 1 ? 'Y' : 'IES'} · ${segs ? `${segs.toLocaleString()} SEGS · ` : ''}${tris ? `${tris.toLocaleString()} TRIS · ` : ''}${verts.toLocaleString()} VERTS · ${ms} MS`;
   $('#drop').hidden = true; $('#loadError').textContent = '';
   placeGrid();
   scaleRef.place();
